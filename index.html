@@ -2488,6 +2488,7 @@ const MARK_COLOR = '#E11D48';
   const [shapes, setShapes] = _react.useState.call(void 0, []);
   const [draft, setDraft] = _react.useState.call(void 0, null);
   const [mmPerPx, setMmPerPx] = _react.useState.call(void 0, null);
+  const [zoom, setZoom] = _react.useState.call(void 0, 1);
 
   _react.useEffect.call(void 0, () => {
     try {
@@ -2778,6 +2779,20 @@ const MARK_COLOR = '#E11D48';
 
   function parsePaste() { applyText(paste, ''); }
 
+  // 追加：实况文本一次选不全时，分几次选、逐次追加
+  async function appendFromClipboard() {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('no api');
+      const t = await navigator.clipboard.readText();
+      if (!t || t.trim().length < 3) { toast('剪贴板里没有文字'); return; }
+      const next = (paste ? paste + '\n' : '') + t;
+      setPaste(next);
+      applyText(next, '已追加，');
+    } catch (e) {
+      toast('读不到剪贴板，请手动长按粘贴');
+    }
+  }
+
   // 从剪贴板读取（配合 iOS 实况文本：长按图片→全选→拷贝→点这里）
   async function pasteFromClipboard() {
     try {
@@ -2815,7 +2830,8 @@ const MARK_COLOR = '#E11D48';
           onChange: e => setPaste(e.target.value),} )
         , React.createElement('div', { className: "row wrap" , style: { marginTop: 10 },}
           , React.createElement('button', { className: "btn sm primary"  , onClick: pasteFromClipboard,}, "📋 粘贴并解析" )
-          , React.createElement('button', { className: "btn sm ghost"  , onClick: parsePaste,}, "解析框内文字")
+          , React.createElement('button', { className: "btn sm ghost"  , onClick: appendFromClipboard,}, "＋追加粘贴")
+          , React.createElement('button', { className: "btn sm plain"  , onClick: parsePaste,}, "重解析")
           , React.createElement('button', { className: "btn sm plain"  , onClick: () => setPaste(''),}, "清空")
         )
       )
@@ -2869,10 +2885,18 @@ const MARK_COLOR = '#E11D48';
 
           , view === 'img' && img && (
             React.createElement('div', { className: "card",}
-              , React.createElement('div', { className: "hint", style: { marginBottom: 10 },}
-                , React.createElement('b', null, "长按图片 → 系统会框出文字 → 全选 → 拷贝"      ), "，然后回到上面点「📋 粘贴并解析」。图片不出手机，识别由 iOS 本地完成。"
+              , React.createElement('div', { className: "hint", style: { marginBottom: 10 },}, "文字太小认不出来时，"
+                , React.createElement('b', null, "先放大"), "再长按。一次选不全就分几次：选一块 → 拷贝 →「＋追加粘贴」，直到选完。"   , React.createElement('br', null ), "更准的做法：用「备忘录 → 扫描文稿」拍，它会自动纠偏增强，再长按选字。"
+
               )
-              , React.createElement('img', { src: img, alt: "图纸", style: { width: '100%', display: 'block', borderRadius: 8, background: '#fff' },} )
+              , React.createElement('div', { className: "row wrap" , style: { marginBottom: 10 },}
+                , [1, 1.5, 2, 3].map(z => (
+                  React.createElement('button', { key: z, className: 'chip' + (zoom === z ? ' on' : ''), onClick: () => setZoom(z),}, z, "×")
+                ))
+              )
+              , React.createElement('div', { style: { overflow: 'auto', maxHeight: '62vh', WebkitOverflowScrolling: 'touch', border: '1px solid var(--line)', borderRadius: 8 },}
+                , React.createElement('img', { src: img, alt: "图纸", style: { width: (zoom * 100) + '%', maxWidth: 'none', display: 'block', background: '#fff' },} )
+              )
             )
           )
 

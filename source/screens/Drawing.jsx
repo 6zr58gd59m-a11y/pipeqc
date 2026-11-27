@@ -50,6 +50,7 @@ export default function Drawing({ toast }) {
   const [shapes, setShapes] = useState([]);
   const [draft, setDraft] = useState(null);
   const [mmPerPx, setMmPerPx] = useState(null);
+  const [zoom, setZoom] = useState(1);
 
   useEffect(() => {
     try {
@@ -340,6 +341,20 @@ export default function Drawing({ toast }) {
 
   function parsePaste() { applyText(paste, ''); }
 
+  // 追加：实况文本一次选不全时，分几次选、逐次追加
+  async function appendFromClipboard() {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('no api');
+      const t = await navigator.clipboard.readText();
+      if (!t || t.trim().length < 3) { toast('剪贴板里没有文字'); return; }
+      const next = (paste ? paste + '\n' : '') + t;
+      setPaste(next);
+      applyText(next, '已追加，');
+    } catch (e) {
+      toast('读不到剪贴板，请手动长按粘贴');
+    }
+  }
+
   // 从剪贴板读取（配合 iOS 实况文本：长按图片→全选→拷贝→点这里）
   async function pasteFromClipboard() {
     try {
@@ -377,7 +392,8 @@ export default function Drawing({ toast }) {
           onChange={e => setPaste(e.target.value)} />
         <div className="row wrap" style={{ marginTop: 10 }}>
           <button className="btn sm primary" onClick={pasteFromClipboard}>📋 粘贴并解析</button>
-          <button className="btn sm ghost" onClick={parsePaste}>解析框内文字</button>
+          <button className="btn sm ghost" onClick={appendFromClipboard}>＋追加粘贴</button>
+          <button className="btn sm plain" onClick={parsePaste}>重解析</button>
           <button className="btn sm plain" onClick={() => setPaste('')}>清空</button>
         </div>
       </div>
@@ -432,9 +448,17 @@ export default function Drawing({ toast }) {
           {view === 'img' && img && (
             <div className="card">
               <div className="hint" style={{ marginBottom: 10 }}>
-                <b>长按图片 → 系统会框出文字 → 全选 → 拷贝</b>，然后回到上面点「📋 粘贴并解析」。图片不出手机，识别由 iOS 本地完成。
+                文字太小认不出来时，<b>先放大</b>再长按。一次选不全就分几次：选一块 → 拷贝 →「＋追加粘贴」，直到选完。<br />
+                更准的做法：用「备忘录 → 扫描文稿」拍，它会自动纠偏增强，再长按选字。
               </div>
-              <img src={img} alt="图纸" style={{ width: '100%', display: 'block', borderRadius: 8, background: '#fff' }} />
+              <div className="row wrap" style={{ marginBottom: 10 }}>
+                {[1, 1.5, 2, 3].map(z => (
+                  <button key={z} className={'chip' + (zoom === z ? ' on' : '')} onClick={() => setZoom(z)}>{z}×</button>
+                ))}
+              </div>
+              <div style={{ overflow: 'auto', maxHeight: '62vh', WebkitOverflowScrolling: 'touch', border: '1px solid var(--line)', borderRadius: 8 }}>
+                <img src={img} alt="图纸" style={{ width: (zoom * 100) + '%', maxWidth: 'none', display: 'block', background: '#fff' }} />
+              </div>
             </div>
           )}
 
