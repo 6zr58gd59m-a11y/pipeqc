@@ -62,9 +62,11 @@ function loadImage(src) {
 // 预处理：放大 + 灰度 + 对比度拉伸，必要时反色（白线上黑底图纸）
 export async function preprocess(dataUrl, opts = {}) {
   const img = await loadImage(dataUrl);
+  const origW = img.naturalWidth || img.width;
+  const origH = img.naturalHeight || img.height;
   const maxSide = opts.maxSide || 2300;
-  let w = img.naturalWidth || img.width;
-  let h = img.naturalHeight || img.height;
+  let w = origW;
+  let h = origH;
   const longest = Math.max(w, h);
   let scale = 1;
   if (longest < 1200) scale = 2;
@@ -110,7 +112,7 @@ export async function preprocess(dataUrl, opts = {}) {
     px[i + 3] = 255;
   }
   ctx.putImageData(data, 0, 0);
-  return { url: c.toDataURL('image/png'), width: w, height: h, inverted: invert };
+  return { url: c.toDataURL('image/png'), width: w, height: h, origW, origH, inverted: invert };
 }
 
 function cleanLines(text) {
@@ -181,11 +183,44 @@ export async function runOcr(dataUrl, opts = {}) {
   } catch (e) { /* 老版本可能不支持 */ }
 
   onProgress('正在识别文字…');
-  const res = await worker.recognize(prepared.url);
+  let res;
+  try {
+    res = await worker.recognize(prepared.url, {}, { blocks: true, text: true });
+  } catch (e) {
+    res = await worker.recognize(prepared.url);
+  }
   const data = (res && res.data) || {};
+
+  // 逐词 + 坐标框（后续画标注用）
+  const words = [];
+  const lineBoxes = [];
+  const hasAlnum = t => /[A-Za-z0-9\u4e00-\u9fff]/.test(t);
+  for (const b of data.blocks || []) {
+    for (const para of b.paragraphs || []) {
+      for (const ln of para.lines || []) {
+        const ws = [];
+        for (const w of ln.words || []) {
+          const t = (w.text || '').replace(/\s+/g, ' ').trim();
+          if (!t || !w.bbox || !hasAlnum(t)) continue;
+          const item = { text: t, conf: Math.round(w.confidence || 0), box: w.bbox, line: lineBoxes.length };
+          words.push(item);
+          ws.push(item);
+        }
+        if (ws.length && ln.bbox) {
+          lineBoxes.push({
+            text: ws.map(w => w.text).join(' '),
+            conf: Math.round(ln.confidence || 0),
+            box: ln.bbox
+          });
+        }
+      }
+    }
+  }
   const lines = cleanLines(data.text);
   return {
     lines,
+    words,
+    lineBoxes,
     text: (data.text || '').trim(),
     confidence: typeof data.confidence === 'number' ? Math.round(data.confidence) : null,
     image: prepared
