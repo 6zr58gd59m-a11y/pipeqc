@@ -3,11 +3,13 @@ import { runOcr } from '../lib/ocr.js';
 import { translateLines } from '../lib/translate.js';
 import { CATS, CAT_ORDER, annotate, summarize, toTSV } from '../lib/dwgparse.js';
 import { findTerms } from '../data/glossary.js';
+import { analyze, buildReportText } from '../lib/report.js';
+import { LEVELS } from '../data/knowledge.js';
 import { copyText } from '../lib/store.js';
 
 const VIEWS = [
   { id: 'mark', label: '标注' },
-  { id: 'table', label: '结构化' },
+  { id: 'report', label: '解析报告' },
   { id: 'trans', label: '翻译' }
 ];
 
@@ -132,6 +134,7 @@ export default function Drawing({ toast }) {
       const sy = size.h / ocred.image.height;
       const lw = Math.max(1.2, Math.round(size.w / 900));
       for (const it of items) {
+        if (!it.box) continue;
         if (!catOn[it.cat]) continue;
         if (showLowOnly && it.conf >= 60) continue;
         const b = it.box;
@@ -237,6 +240,16 @@ export default function Drawing({ toast }) {
   }
 
   const summary = summarize(items);
+  const report = analyze(items);
+  const structure = report.structure;
+
+  async function copyReport() {
+    const txt = buildReportText(report, {
+      dwgNo: structure.dwgNo, rev: structure.rev, units: items.length, byCat: summary.byCat
+    });
+    const ok = await copyText(txt);
+    toast(ok ? '完整报告已复制（含图上文字 + 重点）' : '复制失败');
+  }
 
   async function exportImage() {
     const cv = canvasRef.current;
@@ -295,11 +308,14 @@ export default function Drawing({ toast }) {
   }
 
   function parsePaste() {
-    const rows = paste.split('\n').map(s => s.trim()).filter(s => s.length > 1)
-      .map(src => ({ src, dst: '', terms: findTerms(src), state: 'paste' }));
-    if (!rows.length) { toast('没有可解析的内容'); return; }
-    setTransLines(rows); setView('trans');
-    toast('解析出 ' + rows.length + ' 行');
+    const lines = paste.split('\n').map(t => t.trim()).filter(t => t.length > 1);
+    if (!lines.length) { toast('没有可解析的内容'); return; }
+    const units = lines.map(t => ({ text: t, conf: 90, box: null }));
+    setItems(annotate(units));
+    setOcred({ lines: lines, words: units, lineBoxes: units, image: null, confidence: null });
+    setTransLines(lines.map(src => ({ src, dst: '', terms: findTerms(src), state: 'paste' })));
+    setView('report');
+    toast('解析出 ' + lines.length + ' 行');
   }
 
   const cats = CAT_ORDER.filter(k => summary.byCat[k] && summary.byCat[k].length > 0);
@@ -347,7 +363,7 @@ export default function Drawing({ toast }) {
         </div>
       </div>
 
-      {img && (
+      {(img || items.length > 0) && (
         <>
           <div className="seg" style={{ width: '100%', marginBottom: 10 }}>
             {VIEWS.map(v => (
@@ -356,7 +372,7 @@ export default function Drawing({ toast }) {
             ))}
           </div>
 
-          {view === 'mark' && (
+          {view === 'mark' && img && (
             <div className="card">
               <div className="chips" style={{ marginBottom: 8 }}>
                 {TOOLS.map(t => (
@@ -388,48 +404,122 @@ export default function Drawing({ toast }) {
             </div>
           )}
 
-          {view === 'table' && (
+          {view === 'report' && (
             <>
-              {items.length > 0 ? (
-                <>
-                  <div className="card tight">
-                    <div className="row wrap">
-                      <span className="tag">文字块 {summary.stats.total}</span>
-                      {summary.stats.uniqueLines > 0 && <span className="tag">管线号 {summary.stats.uniqueLines}</span>}
-                      {summary.stats.welds > 0 && <span className="tag">焊口 {summary.stats.welds}</span>}
-                      {summary.stats.specs > 0 && <span className="tag">规格 {summary.stats.specs}</span>}
-                      {summary.stats.bomRows > 0 && <span className="tag">材料表行 {summary.stats.bomRows}</span>}
-                      {summary.stats.lowConf > 0 && <span className="tag warn">低置信 {summary.stats.lowConf}</span>}
-                    </div>
+              <div className="row wrap" style={{ marginBottom: 10 }}>
+                <button className="btn sm primary" onClick={copyReport}>复制完整报告</button>
+                <button className="btn sm ghost" onClick={() => setView('mark')}>看标注图</button>
+              </div>
+
+              <div className="card">
+                <div className="section-title" style={{ margin: '0 0 8px' }}>图纸信息</div>
+                <div className="small">
+                  图号：{structure.dwgNo || '未识别'}　版次：{structure.rev || '未识别'}
+                </div>
+                <div className="row wrap" style={{ marginTop: 8 }}>
+                  <span className="tag">文字块 {summary.stats.total}</span>
+                  {summary.stats.uniqueLines > 0 && <span className="tag">管线号 {summary.stats.uniqueLines}</span>}
+                  {summary.stats.welds > 0 && <span className="tag">焊口 {summary.stats.welds}</span>}
+                  {summary.stats.bomRows > 0 && <span className="tag">材料表行 {summary.stats.bomRows}</span>}
+                  {summary.stats.lowConf > 0 && <span className="tag warn">存疑 {summary.stats.lowConf}</span>}
+                </div>
+              </div>
+
+              <div className="card">
+                <div className="section-title" style={{ margin: '0 0 8px' }}>这张图怎么读</div>
+                <div style={{ fontWeight: 600, marginBottom: 6 }}>{report.guide.label}</div>
+                <div className="small" style={{ lineHeight: 1.75 }}>{report.guide.what}</div>
+                <div className="divider" />
+                <div className="small muted" style={{ marginBottom: 6 }}>读图顺序</div>
+                {report.guide.steps.map((st, i) => (
+                  <div className="small" key={i} style={{ lineHeight: 1.75, paddingLeft: 14, textIndent: -14 }}>
+                    {i + 1}) {st}
                   </div>
-                  <div className="row wrap" style={{ marginBottom: 10 }}>
-                    <button className="btn sm primary" onClick={copyTSVAll}>复制全部（Excel）</button>
-                    <button className="btn sm ghost" onClick={() => setView('mark')}>看标注图</button>
-                  </div>
-                  {cats.map(k => (
-                    <div className="card" key={k}>
-                      <div className="row" style={{ marginBottom: 8 }}>
-                        <span style={{ width: 10, height: 10, borderRadius: 3, background: CATS[k].color, display: 'inline-block' }} />
-                        <strong className="small" style={{ marginLeft: 6 }}>{CATS[k].label}</strong>
-                        <span className="pill-count" style={{ marginLeft: 6 }}>{summary.byCat[k].length}</span>
-                      </div>
-                      {summary.byCat[k].map((row, i) => (
-                        <div className="ocr-line" key={i} onClick={() => copyText(row.text).then(ok => toast(ok ? '已复制' : '复制失败'))}>
-                          <div className="src" style={{ flex: 2 }}>{row.text}</div>
-                          <div className="dst" style={{ flex: 0, minWidth: 54, textAlign: 'right' }}>
-                            <span className={'tag ' + (row.conf < 60 ? 'warn' : 'gray')}>{row.conf}%</span>
-                            {row.count > 1 && <span className="tag gray">×{row.count}</span>}
+                ))}
+                {report.guide.qc && report.guide.qc.length > 0 && (
+                  <>
+                    <div className="divider" />
+                    <div className="small muted" style={{ marginBottom: 6 }}>与质检相关</div>
+                    {report.guide.qc.map((q, i) => (
+                      <div className="small" key={i} style={{ lineHeight: 1.75, paddingLeft: 12, textIndent: -12, color: 'var(--ok)' }}>· {q}</div>
+                    ))}
+                  </>
+                )}
+              </div>
+
+              <div className="card">
+                <div className="section-title" style={{ margin: '0 0 8px' }}>识别到的结构</div>
+                <div className="small" style={{ lineHeight: 1.9 }}>
+                  <div>总段：{structure.blocks.length ? structure.blocks.join(' / ') : '未识别'}</div>
+                  {structure.rings.length > 0 && <div>真空环：{structure.rings.join('、')}</div>}
+                  {structure.feats.length > 0 && <div>关键结构：{structure.feats.join('、')}</div>}
+                </div>
+              </div>
+
+              {['key', 'warn', 'info'].map(lv => {
+                const list = report.hits.filter(h => h.rule.level === lv);
+                if (!list.length) return null;
+                const meta = LEVELS[lv] || { label: lv };
+                return (
+                  <div key={lv} style={{ marginBottom: 4 }}>
+                    <div className="section-title">{meta.label}（{list.length}）</div>
+                    {list.map(h => (
+                      <div className="card" key={h.rule.id}>
+                        <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6 }}>{h.rule.title}</div>
+                        {h.evidence.length > 0 && (
+                          <div className="small muted" style={{ marginBottom: 8 }}>
+                            依据：{h.evidence.join('、')}
                           </div>
-                        </div>
-                      ))}
+                        )}
+                        {h.rule.points.map((pt, i) => (
+                          <div className="small" key={i} style={{ lineHeight: 1.75, paddingLeft: 12, textIndent: -12 }}>
+                            · {pt}
+                          </div>
+                        ))}
+                        {h.rule.risks && h.rule.risks.length > 0 && (
+                          <div style={{ marginTop: 10 }}>
+                            {h.rule.risks.map((r, i) => (
+                              <div key={i} className="small" style={{ color: 'var(--danger)', lineHeight: 1.7 }}>⚠ {r}</div>
+                            ))}
+                          </div>
+                        )}
+                        {h.rule.ask && h.rule.ask.length > 0 && (
+                          <div style={{ marginTop: 10 }}>
+                            {h.rule.ask.map((q, i) => (
+                              <div key={i} className="small" style={{ color: 'var(--accent)', lineHeight: 1.7 }}>？ {q}</div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+
+              <div className="section-title">图上写了什么</div>
+              {cats.length === 0 && <div className="hint">还没解析出文字。</div>}
+              {cats.map(k => (
+                <div className="card" key={k}>
+                  <div className="row" style={{ marginBottom: 8 }}>
+                    <span style={{ width: 10, height: 10, borderRadius: 3, background: CATS[k].color, display: 'inline-block' }} />
+                    <strong className="small" style={{ marginLeft: 6 }}>{CATS[k].label}</strong>
+                    <span className="pill-count" style={{ marginLeft: 6 }}>{summary.byCat[k].length}</span>
+                  </div>
+                  {summary.byCat[k].map((row, i) => (
+                    <div className="ocr-line" key={i} onClick={() => copyText(row.text).then(ok => toast(ok ? '已复制' : '复制失败'))}>
+                      <div className="src" style={{ flex: 2 }}>{row.text}</div>
+                      <div className="dst" style={{ flex: 0, minWidth: 54, textAlign: 'right' }}>
+                        <span className={'tag ' + (row.conf < 60 ? 'warn' : 'gray')}>{row.conf}%</span>
+                        {row.count > 1 && <span className="tag gray">×{row.count}</span>}
+                      </div>
                     </div>
                   ))}
-                </>
-              ) : (
-                <div className="empty-state">
-                  还没解析文字。<br />上面点「解析文字」先跑一遍。
                 </div>
-              )}
+              ))}
+
+              <div className="hint" style={{ marginTop: 4 }}>
+                重点与注意事项是根据图上文字特征匹配质检知识库得出的提示，需结合图纸、规格书和 ITP 确认，不能直接当验收依据。
+              </div>
             </>
           )}
 

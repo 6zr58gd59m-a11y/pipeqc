@@ -2441,11 +2441,13 @@ var _ocrjs = require('../lib/ocr.js');
 var _translatejs = require('../lib/translate.js');
 var _dwgparsejs = require('../lib/dwgparse.js');
 var _glossaryjs = require('../data/glossary.js');
+var _reportjs = require('../lib/report.js');
+var _knowledgejs = require('../data/knowledge.js');
 var _storejs = require('../lib/store.js');
 
 const VIEWS = [
   { id: 'mark', label: '标注' },
-  { id: 'table', label: '结构化' },
+  { id: 'report', label: '解析报告' },
   { id: 'trans', label: '翻译' }
 ];
 
@@ -2570,6 +2572,7 @@ const MARK_COLOR = '#E11D48';
       const sy = size.h / ocred.image.height;
       const lw = Math.max(1.2, Math.round(size.w / 900));
       for (const it of items) {
+        if (!it.box) continue;
         if (!catOn[it.cat]) continue;
         if (showLowOnly && it.conf >= 60) continue;
         const b = it.box;
@@ -2675,6 +2678,16 @@ const MARK_COLOR = '#E11D48';
   }
 
   const summary = _dwgparsejs.summarize.call(void 0, items);
+  const report = _reportjs.analyze.call(void 0, items);
+  const structure = report.structure;
+
+  async function copyReport() {
+    const txt = _reportjs.buildReportText.call(void 0, report, {
+      dwgNo: structure.dwgNo, rev: structure.rev, units: items.length, byCat: summary.byCat
+    });
+    const ok = await _storejs.copyText.call(void 0, txt);
+    toast(ok ? '完整报告已复制（含图上文字 + 重点）' : '复制失败');
+  }
 
   async function exportImage() {
     const cv = canvasRef.current;
@@ -2733,11 +2746,14 @@ const MARK_COLOR = '#E11D48';
   }
 
   function parsePaste() {
-    const rows = paste.split('\n').map(s => s.trim()).filter(s => s.length > 1)
-      .map(src => ({ src, dst: '', terms: _glossaryjs.findTerms.call(void 0, src), state: 'paste' }));
-    if (!rows.length) { toast('没有可解析的内容'); return; }
-    setTransLines(rows); setView('trans');
-    toast('解析出 ' + rows.length + ' 行');
+    const lines = paste.split('\n').map(t => t.trim()).filter(t => t.length > 1);
+    if (!lines.length) { toast('没有可解析的内容'); return; }
+    const units = lines.map(t => ({ text: t, conf: 90, box: null }));
+    setItems(_dwgparsejs.annotate.call(void 0, units));
+    setOcred({ lines: lines, words: units, lineBoxes: units, image: null, confidence: null });
+    setTransLines(lines.map(src => ({ src, dst: '', terms: _glossaryjs.findTerms.call(void 0, src), state: 'paste' })));
+    setView('report');
+    toast('解析出 ' + lines.length + ' 行');
   }
 
   const cats = _dwgparsejs.CAT_ORDER.filter(k => summary.byCat[k] && summary.byCat[k].length > 0);
@@ -2785,7 +2801,7 @@ const MARK_COLOR = '#E11D48';
         )
       )
 
-      , img && (
+      , (img || items.length > 0) && (
         React.createElement(React.Fragment, null
           , React.createElement('div', { className: "seg", style: { width: '100%', marginBottom: 10 },}
             , VIEWS.map(v => (
@@ -2794,7 +2810,7 @@ const MARK_COLOR = '#E11D48';
             ))
           )
 
-          , view === 'mark' && (
+          , view === 'mark' && img && (
             React.createElement('div', { className: "card",}
               , React.createElement('div', { className: "chips", style: { marginBottom: 8 },}
                 , TOOLS.map(t => (
@@ -2826,47 +2842,121 @@ const MARK_COLOR = '#E11D48';
             )
           )
 
-          , view === 'table' && (
+          , view === 'report' && (
             React.createElement(React.Fragment, null
-              , items.length > 0 ? (
-                React.createElement(React.Fragment, null
-                  , React.createElement('div', { className: "card tight" ,}
-                    , React.createElement('div', { className: "row wrap" ,}
-                      , React.createElement('span', { className: "tag",}, "文字块 " , summary.stats.total)
-                      , summary.stats.uniqueLines > 0 && React.createElement('span', { className: "tag",}, "管线号 " , summary.stats.uniqueLines)
-                      , summary.stats.welds > 0 && React.createElement('span', { className: "tag",}, "焊口 " , summary.stats.welds)
-                      , summary.stats.specs > 0 && React.createElement('span', { className: "tag",}, "规格 " , summary.stats.specs)
-                      , summary.stats.bomRows > 0 && React.createElement('span', { className: "tag",}, "材料表行 " , summary.stats.bomRows)
-                      , summary.stats.lowConf > 0 && React.createElement('span', { className: "tag warn" ,}, "低置信 " , summary.stats.lowConf)
-                    )
+              , React.createElement('div', { className: "row wrap" , style: { marginBottom: 10 },}
+                , React.createElement('button', { className: "btn sm primary"  , onClick: copyReport,}, "复制完整报告")
+                , React.createElement('button', { className: "btn sm ghost"  , onClick: () => setView('mark'),}, "看标注图")
+              )
+
+              , React.createElement('div', { className: "card",}
+                , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "图纸信息")
+                , React.createElement('div', { className: "small",}, "图号："
+                  , structure.dwgNo || '未识别', "　版次：", structure.rev || '未识别'
+                )
+                , React.createElement('div', { className: "row wrap" , style: { marginTop: 8 },}
+                  , React.createElement('span', { className: "tag",}, "文字块 " , summary.stats.total)
+                  , summary.stats.uniqueLines > 0 && React.createElement('span', { className: "tag",}, "管线号 " , summary.stats.uniqueLines)
+                  , summary.stats.welds > 0 && React.createElement('span', { className: "tag",}, "焊口 " , summary.stats.welds)
+                  , summary.stats.bomRows > 0 && React.createElement('span', { className: "tag",}, "材料表行 " , summary.stats.bomRows)
+                  , summary.stats.lowConf > 0 && React.createElement('span', { className: "tag warn" ,}, "存疑 " , summary.stats.lowConf)
+                )
+              )
+
+              , React.createElement('div', { className: "card",}
+                , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "这张图怎么读")
+                , React.createElement('div', { style: { fontWeight: 600, marginBottom: 6 },}, report.guide.label)
+                , React.createElement('div', { className: "small", style: { lineHeight: 1.75 },}, report.guide.what)
+                , React.createElement('div', { className: "divider",} )
+                , React.createElement('div', { className: "small muted" , style: { marginBottom: 6 },}, "读图顺序")
+                , report.guide.steps.map((st, i) => (
+                  React.createElement('div', { className: "small", key: i, style: { lineHeight: 1.75, paddingLeft: 14, textIndent: -14 },}
+                    , i + 1, ") " , st
                   )
-                  , React.createElement('div', { className: "row wrap" , style: { marginBottom: 10 },}
-                    , React.createElement('button', { className: "btn sm primary"  , onClick: copyTSVAll,}, "复制全部（Excel）")
-                    , React.createElement('button', { className: "btn sm ghost"  , onClick: () => setView('mark'),}, "看标注图")
+                ))
+                , report.guide.qc && report.guide.qc.length > 0 && (
+                  React.createElement(React.Fragment, null
+                    , React.createElement('div', { className: "divider",} )
+                    , React.createElement('div', { className: "small muted" , style: { marginBottom: 6 },}, "与质检相关")
+                    , report.guide.qc.map((q, i) => (
+                      React.createElement('div', { className: "small", key: i, style: { lineHeight: 1.75, paddingLeft: 12, textIndent: -12, color: 'var(--ok)' },}, "· " , q)
+                    ))
                   )
-                  , cats.map(k => (
-                    React.createElement('div', { className: "card", key: k,}
-                      , React.createElement('div', { className: "row", style: { marginBottom: 8 },}
-                        , React.createElement('span', { style: { width: 10, height: 10, borderRadius: 3, background: _dwgparsejs.CATS[k].color, display: 'inline-block' },} )
-                        , React.createElement('strong', { className: "small", style: { marginLeft: 6 },}, _dwgparsejs.CATS[k].label)
-                        , React.createElement('span', { className: "pill-count", style: { marginLeft: 6 },}, summary.byCat[k].length)
-                      )
-                      , summary.byCat[k].map((row, i) => (
-                        React.createElement('div', { className: "ocr-line", key: i, onClick: () => _storejs.copyText.call(void 0, row.text).then(ok => toast(ok ? '已复制' : '复制失败')),}
-                          , React.createElement('div', { className: "src", style: { flex: 2 },}, row.text)
-                          , React.createElement('div', { className: "dst", style: { flex: 0, minWidth: 54, textAlign: 'right' },}
-                            , React.createElement('span', { className: 'tag ' + (row.conf < 60 ? 'warn' : 'gray'),}, row.conf, "%")
-                            , row.count > 1 && React.createElement('span', { className: "tag gray" ,}, "×", row.count)
+                )
+              )
+
+              , React.createElement('div', { className: "card",}
+                , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "识别到的结构")
+                , React.createElement('div', { className: "small", style: { lineHeight: 1.9 },}
+                  , React.createElement('div', null, "总段：", structure.blocks.length ? structure.blocks.join(' / ') : '未识别')
+                  , structure.rings.length > 0 && React.createElement('div', null, "真空环：", structure.rings.join('、'))
+                  , structure.feats.length > 0 && React.createElement('div', null, "关键结构：", structure.feats.join('、'))
+                )
+              )
+
+              , ['key', 'warn', 'info'].map(lv => {
+                const list = report.hits.filter(h => h.rule.level === lv);
+                if (!list.length) return null;
+                const meta = _knowledgejs.LEVELS[lv] || { label: lv };
+                return (
+                  React.createElement('div', { key: lv, style: { marginBottom: 4 },}
+                    , React.createElement('div', { className: "section-title",}, meta.label, "（", list.length, "）")
+                    , list.map(h => (
+                      React.createElement('div', { className: "card", key: h.rule.id,}
+                        , React.createElement('div', { style: { fontWeight: 700, fontSize: 15, marginBottom: 6 },}, h.rule.title)
+                        , h.evidence.length > 0 && (
+                          React.createElement('div', { className: "small muted" , style: { marginBottom: 8 },}, "依据："
+                            , h.evidence.join('、')
                           )
                         )
-                      ))
+                        , h.rule.points.map((pt, i) => (
+                          React.createElement('div', { className: "small", key: i, style: { lineHeight: 1.75, paddingLeft: 12, textIndent: -12 },}, "· "
+                             , pt
+                          )
+                        ))
+                        , h.rule.risks && h.rule.risks.length > 0 && (
+                          React.createElement('div', { style: { marginTop: 10 },}
+                            , h.rule.risks.map((r, i) => (
+                              React.createElement('div', { key: i, className: "small", style: { color: 'var(--danger)', lineHeight: 1.7 },}, "⚠ " , r)
+                            ))
+                          )
+                        )
+                        , h.rule.ask && h.rule.ask.length > 0 && (
+                          React.createElement('div', { style: { marginTop: 10 },}
+                            , h.rule.ask.map((q, i) => (
+                              React.createElement('div', { key: i, className: "small", style: { color: 'var(--accent)', lineHeight: 1.7 },}, "？ " , q)
+                            ))
+                          )
+                        )
+                      )
+                    ))
+                  )
+                );
+              })
+
+              , React.createElement('div', { className: "section-title",}, "图上写了什么")
+              , cats.length === 0 && React.createElement('div', { className: "hint",}, "还没解析出文字。")
+              , cats.map(k => (
+                React.createElement('div', { className: "card", key: k,}
+                  , React.createElement('div', { className: "row", style: { marginBottom: 8 },}
+                    , React.createElement('span', { style: { width: 10, height: 10, borderRadius: 3, background: _dwgparsejs.CATS[k].color, display: 'inline-block' },} )
+                    , React.createElement('strong', { className: "small", style: { marginLeft: 6 },}, _dwgparsejs.CATS[k].label)
+                    , React.createElement('span', { className: "pill-count", style: { marginLeft: 6 },}, summary.byCat[k].length)
+                  )
+                  , summary.byCat[k].map((row, i) => (
+                    React.createElement('div', { className: "ocr-line", key: i, onClick: () => _storejs.copyText.call(void 0, row.text).then(ok => toast(ok ? '已复制' : '复制失败')),}
+                      , React.createElement('div', { className: "src", style: { flex: 2 },}, row.text)
+                      , React.createElement('div', { className: "dst", style: { flex: 0, minWidth: 54, textAlign: 'right' },}
+                        , React.createElement('span', { className: 'tag ' + (row.conf < 60 ? 'warn' : 'gray'),}, row.conf, "%")
+                        , row.count > 1 && React.createElement('span', { className: "tag gray" ,}, "×", row.count)
+                      )
                     )
                   ))
                 )
-              ) : (
-                React.createElement('div', { className: "empty-state",}, "还没解析文字。"
-                  , React.createElement('br', null ), "上面点「解析文字」先跑一遍。"
-                )
+              ))
+
+              , React.createElement('div', { className: "hint", style: { marginTop: 4 },}, "重点与注意事项是根据图上文字特征匹配质检知识库得出的提示，需结合图纸、规格书和 ITP 确认，不能直接当验收依据。"
+
               )
             )
           )
@@ -2905,7 +2995,7 @@ const MARK_COLOR = '#E11D48';
   );
 } exports.default = Drawing;
 
-}, map: {"../lib/ocr.js":"lib/ocr.js","../lib/translate.js":"lib/translate.js","../lib/dwgparse.js":"lib/dwgparse.js","../data/glossary.js":"data/glossary.js","../lib/store.js":"lib/store.js"} };
+}, map: {"../lib/ocr.js":"lib/ocr.js","../lib/translate.js":"lib/translate.js","../lib/dwgparse.js":"lib/dwgparse.js","../data/glossary.js":"data/glossary.js","../lib/report.js":"lib/report.js","../data/knowledge.js":"data/knowledge.js","../lib/store.js":"lib/store.js"} };
 __mods["lib/ocr.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 图纸文字识别（OCR）：用 tesseract.js，在本地 WebAssembly 里跑，图片不出手机
 const BASES = [
   'https://unpkg.com/tesseract.js@5.1.1',
@@ -3272,6 +3362,486 @@ function hasWord(text, words) {
 } exports.toTSV = toTSV;
 
 }, map: {"../data/glossary.js":"data/glossary.js"} };
+__mods["lib/report.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 解析引擎：把图纸上的文字特征 → 质检重点清单
+var _knowledgejs = require('../data/knowledge.js');
+var _dwgparsejs = require('./dwgparse.js');
+
+function uniq(a) { return Array.from(new Set(a)); }
+
+// 找出触发规则的具体原文，便于人工核对
+function evidence(items, patterns) {
+  const out = [];
+  for (const it of items || []) {
+    for (const re of patterns) {
+      if (re.test(it.text)) { out.push(it.text); break; }
+    }
+  }
+  return uniq(out).slice(0, 6);
+}
+
+// 从图纸文字里抽结构信息
+ function extractStructure(items) {
+  const texts = (items || []).map(i => i.text);
+  const all = texts.join('\n');
+  const upper = all.toUpperCase();
+
+  // 真空环编号（兼容 VR-1 / VACUUM RING - 1 - / 真空环1 等写法）
+  const rings = new Set();
+  let m;
+  const patterns = [
+    /VR\s*[-–—]?\s*(\d+)/gi,
+    /VACUUM\s*RING\s*[-–—]?\s*(\d+)/gi,
+    /真空环\s*[-–—:：]?\s*VR?\s*[-–—]?\s*(\d+)/g,
+    /真空环[^0-9]{0,10}(\d+)/g
+  ];
+  for (const re of patterns) {
+    re.lastIndex = 0;
+    while ((m = re.exec(all))) rings.add(m[1]);
+  }
+  const ringList = Array.from(rings)
+    .map(n => ({ n: parseInt(n, 10), label: 'VR-' + n }))
+    .filter(x => !isNaN(x.n))
+    .sort((a, b) => a.n - b.n)
+    .map(x => x.label);
+
+  // 总段
+  const blocks = new Set();
+  const reBlk = /([ABC])\s*总段/gi;
+  while ((m = reBlk.exec(all))) blocks.add(m[1].toUpperCase());
+  const reBlockEN = /BLOCK\s*([ABC])\b/gi;
+  while ((m = reBlockEN.exec(upper))) blocks.add(m[1].toUpperCase());
+
+  // 筒节
+  const courses = uniq(texts.filter(t => /筒节|SHELL\s*COURSE/i.test(t)).slice(0, 20));
+
+  // 特殊结构
+  const feats = [];
+  if (/固定支撑环|FIXED\s*SUPPORT\s*RING/i.test(all)) feats.push('固定支撑环');
+  if (/滑动支撑环|SLIDING\s*SUPPORT\s*RING/i.test(all)) feats.push('滑动支撑环');
+  if (/真空环|VACUUM\s*RING/i.test(all)) feats.push('真空环 / 真空夹层');
+  if (/封头|HEAD\b/i.test(all)) feats.push('封头');
+  if (/重心|C\.?G\.?/i.test(all)) feats.push('重心标注');
+  if (/合拢|现场焊/i.test(all)) feats.push('合拢口 / 现场焊口');
+  if (/水压|HYDRO|气密|沉降/i.test(all)) feats.push('水压 / 气密 / 沉降试验');
+
+  // 图签字段
+  const dwgNo = (texts.join(' ').match(/[A-Z]{2,4}\d{4,}P\d{3,}/i) || [])[0] || null;
+  const rev = (texts.join(' ').match(/\bREV[.:\s]*([A-Z0-9]{1,3})\b/i) || [])[1] || null;
+
+  return {
+    rings: ringList,
+    blocks: Array.from(blocks).sort(),
+    courses,
+    feats,
+    dwgNo,
+    rev,
+    hasCG: /重心/.test(all)
+  };
+} exports.extractStructure = extractStructure;
+
+ function analyze(items) {
+  const list = items || [];
+  const hits = [];
+  for (const rule of _knowledgejs.RULES) {
+    const ev = evidence(list, rule.match);
+    if (ev.length) hits.push({ rule, evidence: ev });
+  }
+  hits.sort((a, b) => {
+    const oa = _knowledgejs.LEVELS[a.rule.level] ? _knowledgejs.LEVELS[a.rule.level].order : 9;
+    const ob = _knowledgejs.LEVELS[b.rule.level] ? _knowledgejs.LEVELS[b.rule.level].order : 9;
+    return oa - ob;
+  });
+  return {
+    hits,
+    guide: _knowledgejs.matchDrawingType.call(void 0, list),
+    structure: extractStructure(list),
+    counts: {
+      key: hits.filter(h => h.rule.level === 'key').length,
+      warn: hits.filter(h => h.rule.level === 'warn').length,
+      info: hits.filter(h => h.rule.level === 'info').length
+    }
+  };
+} exports.analyze = analyze;
+
+ function buildReportText(report, meta) {
+  const L = [];
+  const st = report.structure || {};
+  L.push('图纸解析报告');
+  L.push('════════════════════');
+  if (meta && meta.dwgNo) L.push('图号：' + meta.dwgNo);
+  if (meta && meta.rev) L.push('版次：' + meta.rev);
+  L.push('识别文字块：' + ((meta && meta.units) || 0) + ' 个');
+  L.push('');
+  if (report.guide) {
+    L.push('【这张图怎么读】' + report.guide.label);
+    L.push(report.guide.what);
+    L.push('读图顺序：');
+    report.guide.steps.forEach((st, i) => L.push('  ' + (i + 1) + ') ' + st));
+    if (report.guide.qc && report.guide.qc.length) {
+      L.push('与质检相关的点：');
+      report.guide.qc.forEach(q => L.push('  · ' + q));
+    }
+    L.push('');
+  }
+
+  L.push('【识别到的结构】');
+  L.push('总段：' + (st.blocks && st.blocks.length ? st.blocks.join(' / ') : '未识别'));
+  if (st.rings && st.rings.length) L.push('真空环：' + st.rings.join('、'));
+  if (st.feats && st.feats.length) L.push('关键结构：' + st.feats.join('、'));
+  L.push('');
+
+  const groups = [
+    ['key', '【重点】'],
+    ['warn', '【注意事项】'],
+    ['info', '【其他】']
+  ];
+  for (const [lv, title] of groups) {
+    const list = report.hits.filter(h => h.rule.level === lv);
+    if (!list.length) continue;
+    L.push(title);
+    list.forEach((h, i) => {
+      L.push((i + 1) + '. ' + h.rule.title + (h.evidence.length ? '（依据：' + h.evidence.join('、') + '）' : ''));
+      h.rule.points.forEach(p => L.push('   · ' + p));
+      if (h.rule.risks && h.rule.risks.length) h.rule.risks.forEach(r => L.push('   ⚠ ' + r));
+      if (h.rule.ask && h.rule.ask.length) h.rule.ask.forEach(q => L.push('   ? ' + q));
+    });
+    L.push('');
+  }
+  // 图上文字：按类别全列
+  if (meta && meta.byCat) {
+    L.push('【图上写了什么】');
+    for (const k of _dwgparsejs.CAT_ORDER) {
+      const rows = meta.byCat[k] || [];
+      if (!rows.length) continue;
+      L.push('· ' + (_dwgparsejs.CATS[k] ? _dwgparsejs.CATS[k].label : k) + '（' + rows.length + '）');
+      rows.forEach(r => L.push('    ' + r.text + (r.count > 1 ? '  ×' + r.count : '') + (r.conf < 60 ? '  [存疑]' : '')));
+    }
+    L.push('');
+  }
+
+  L.push('【通用提醒】');
+  _knowledgejs.BASELINE.forEach(b => L.push('· ' + b));
+  L.push('');
+  L.push('——————————');
+  L.push('以上为基于图纸文字特征的规则化提示，需由工程师结合图纸、规格书与 ITP 确认，不能直接作为验收依据。');
+  return L.join('\n');
+} exports.buildReportText = buildReportText;
+
+}, map: {"../data/knowledge.js":"data/knowledge.js","./dwgparse.js":"lib/dwgparse.js"} };
+__mods["data/knowledge.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 质检知识库：图纸特征词 → 重点 / 注意事项 / 待确认 / 检验建议
+// 说明：这是基于规则的提示清单，不是标准答案，最终以图纸、规格书和 ITP 为准。
+
+ const LEVELS = {
+  key: { label: '重点', order: 0 },
+  warn: { label: '注意', order: 1 },
+  info: { label: '了解', order: 2 }
+}; exports.LEVELS = LEVELS;
+
+ const RULES = [
+  {
+    id: 'fixed-support-ring',
+    level: 'key',
+    match: [/固定支撑环/i, /FIXED\s*SUPPORT\s*RING/i],
+    title: '固定支撑环',
+    points: [
+      '固定端是整个内罐的定位基准，装配前必须复核它与外壳的相对位置和同轴度',
+      '支撑环与内罐贴合面的间隙、垫板材质与厚度逐项对照图纸',
+      '此处多为低温钢/不锈钢异种钢或同种钢焊接，按 WPS 控制预热、层间温度和焊材匹配',
+      '焊缝通常要求较高比例的表面检测（PT/MT）甚至 RT，按 ITP 确认比例与验收级别'
+    ],
+    risks: ['同轴度超差导致内罐吊装就位困难', '焊接变形造成支撑面不贴合、局部应力集中'],
+    ask: ['固定环相对外壳的同轴度允许偏差是多少？', '该处焊缝的 NDT 比例和验收标准按哪份文件？']
+  },
+  {
+    id: 'sliding-support-ring',
+    level: 'key',
+    match: [/滑动支撑环/i, /SLIDING\s*SUPPORT\s*RING/i],
+    title: '滑动支撑环',
+    points: [
+      '滑动端承担内罐冷缩时的位移，安装方向、滑动面材质和预置位移量必须与图纸一致',
+      '滑动面不得有焊点、飞溅、划伤，滑动副间隙按图控制',
+      '确认滑动面润滑/减摩材料（如 PTFE 板）的牌号与固定方式',
+      '与固定端配合校验：两端相对位置决定内罐整体的收缩补偿量'
+    ],
+    risks: ['滑动面被焊死或卡死，冷却收缩时拉裂支撑或内罐', '预置位移装反，投用后内罐位移受限'],
+    ask: ['滑动端的预置位移量是多少、方向如何确定？', '滑动面材料牌号及表面处理要求？']
+  },
+  {
+    id: 'vacuum-ring',
+    level: 'key',
+    match: [/真空环/i, /VACUUM\s*RING/i, /VR\s*[-–]\s*\d/i],
+    title: '真空环 / 真空夹层',
+    points: [
+      '真空环是真空夹层的分隔与加强件，其位置决定夹层抽真空的分区',
+      '环与内外罐的连接焊缝属密封焊缝，按密封焊要求控制，焊后需做气密/氦检漏',
+      '清点图上环号与数量（如 VR-1…VR-6），逐一对应所在筒节，避免漏装或错位',
+      '注意真空环上的开孔、过管、穿线位置是否与其它专业图一致'
+    ],
+    risks: ['密封焊缝泄漏导致真空度达不到，投用后无法维持绝热', '环号与筒节对应错误造成返工'],
+    ask: ['真空环的密封焊缝检验方法和合格判据？', '抽真空分几个区、每区的检漏方式？']
+  },
+  {
+    id: 'course-shell',
+    level: 'warn',
+    match: [/筒节/i, /壳体/i, /SHELL\s*COURSE/i],
+    title: '筒节 / 壳体分段',
+    points: [
+      '每节筒节的周长、圆度、棱角度是组对前必检项',
+      '分段纵缝与环缝的错开量、相邻筒节纵缝错位角按图纸/工艺执行',
+      '筒节周长超差会累积到合拢口，越到后期越难调，建议每节复测并记录',
+      '板材炉批号、材质证明与筒节编号建立对应关系，便于追溯'
+    ],
+    risks: ['周长累积偏差导致合拢口错边超差', '圆度不足影响内罐装配与真空环贴合'],
+    ask: ['筒节周长与圆度的允许偏差按哪个标准？', '纵缝布置是否有错开角度要求？']
+  },
+  {
+    id: 'head',
+    level: 'warn',
+    match: [/封头/i, /HEAD\b/i, /半球/i, /椭圆/i],
+    title: '封头',
+    points: [
+      '封头成型后的椭圆度、直径偏差、直边高度、褶皱与减薄率是验收关键',
+      '封头与筒节环缝组对时的错边量、棱角度要控制在标准内',
+      '注意封头上的开孔、接管、人孔补强圈方向与位置',
+      '冷成型封头必要时安排成型后热处理，按工艺确认'
+    ],
+    risks: ['成型减薄超差导致强度不足', '封头与筒节错边超差引发应力集中'],
+    ask: ['封头成型减薄率限值和测点布置？', '封头直边高度与周长偏差要求？']
+  },
+  {
+    id: 'erection-joint',
+    level: 'key',
+    match: [/合拢/i, /现场焊/i, /环缝/i, /FIELD\s*WELD/i],
+    title: '合拢口 / 现场焊口',
+    points: [
+      '合拢口是分段制作的最终尺寸控制点，合拢前必须完成分段整体测量与余量修切计算',
+      '现场焊口的焊接、检测、返修都要单独建台账，与厂内焊口区分统计',
+      '错边、坡口间隙、坡口角度逐口记录，超差必须先处理再焊',
+      '合拢口往往无法整体热处理，需按工艺评估是否采用局部热处理或免除条件'
+    ],
+    risks: ['合拢口错边超差无法通过打磨解决，只能割开重做', '现场焊口返修率偏高，影响交验节点'],
+    ask: ['合拢口余量留多少、修切方案谁确认？', '现场焊口的 NDT 比例与验收级别？']
+  },
+  {
+    id: 'cg-lifting',
+    level: 'key',
+    match: [/重心/i, /C\.?G\.?/i, /LIFTING/i, /吊装/i, /吊耳/i],
+    title: '重心与吊装',
+    points: [
+      '图上标注的每段重心是吊装方案、吊耳布置和翻身计算的依据，实际重量须与表列一致',
+      '分段完成后建议实测重心（或复核计算），与图纸值偏差较大时重新评估吊装',
+      '吊耳位置、形式、焊接与检测要求单独确认，吊耳焊缝通常要求 PT/MT',
+      '翻身/翻转作业另行编制方案，注意支撑点与临时加固'
+    ],
+    risks: ['实际重心与图纸不符造成吊装失稳', '吊耳焊缝未检或位置错误'],
+    ask: ['各分段实际称重与图纸重量的允许偏差？', '吊耳焊缝的检测要求？']
+  },
+  {
+    id: 'hydro-test',
+    level: 'key',
+    match: [/水压/i, /HYDRO/i, /气密/i, /LEAK\s*TEST/i, /沉降/i, /SETTLEMENT/i],
+    title: '水压 / 气密 / 沉降试验',
+    points: [
+      '水压试验按图纸规定压力分级升压，每级稳压后检查，不得一次升到试验压力',
+      '沉降试验通常分 1/3、2/3、满水三级加水，每级测量罐体沉降；一旦发现沉降立即停止加水并降水（图上技术要求即此意）',
+      '试验用水氯离子含量、水温、水质要求按规格书控制（不锈钢设备尤其注意）',
+      '试验前确认所有密封焊、支撑、临时盲板与加固到位，试验后按需排水、干燥'
+    ],
+    risks: ['沉降未及时处理导致基础或罐体变形', '不锈钢氯离子超标引起点蚀'],
+    ask: ['试验压力、保压时间、合格判据按哪份文件？', '试验用水水质（氯离子）限值？', '沉降观测点布置与允许值？']
+  },
+  {
+    id: 'ndt',
+    level: 'warn',
+    match: [/RT\b/i, /UT\b/i, /PT\b/i, /MT\b/i, /无损/i, /NDT/i, /射线/i, /渗透/i, /磁粉/i],
+    title: '无损检测',
+    points: [
+      '按 ITP 确认每条焊缝的检测方法、比例和验收级别，注意"抽检"与"全检"的区别',
+      '检测时机：碳钢一般焊后 24h、合金钢/低温钢按工艺要求延时，避免延迟裂纹漏检',
+      '返修部位必须按原比例加倍复检',
+      '底片、报告、评定人员资质一并归档'
+    ],
+    risks: ['检测时机过早漏检延迟裂纹', '返修后未复检即转序'],
+    ask: ['各焊缝的检测比例、级别与执行标准？', '延时检测的时间要求？']
+  },
+  {
+    id: 'material',
+    level: 'warn',
+    match: [/A\d{3}/i, /TP\s?3\d{2}/i, /低温钢/i, /不锈钢/i, /材质/i, /MATERIAL/i, /炉批/i],
+    title: '材料与追溯',
+    points: [
+      '核对材质证明（MTC）与图纸要求牌号、规格、热处理状态一致，炉批号与实物对应',
+      '低温工况材料注意冲击试验温度与冲击功要求',
+      '不锈钢与碳钢分开存放、分开打磨工具，防止铁污染',
+      '焊材（焊条/焊丝/保护气）牌号与 WPS 一致，焊材复验按需执行'
+    ],
+    risks: ['混料或用错焊材，投用后低温脆断', '铁污染导致不锈钢点蚀'],
+    ask: ['材料复验项目和比例？', '低温冲击试验温度与合格值？']
+  },
+  {
+    id: 'wps-welder',
+    level: 'warn',
+    match: [/WPS/i, /PQR/i, /焊工/i, /WELDER/i, /焊接工艺/i],
+    title: '焊接工艺与焊工资格',
+    points: [
+      '每条焊缝对应的 WPS 必须已评定（PQR）并经业主/船检批准',
+      '焊工资格证的项目（位置、方法、材质、厚度）要覆盖实际焊接内容，注意有效期',
+      '实际焊接参数（电流、电压、预热、层间温度）按 WPS 执行并记录',
+      '焊材领用、烘干、回收建立台账'
+    ],
+    risks: ['用未覆盖的焊工资格施焊，交验时被判无效', '预热/层间温度失控导致裂纹'],
+    ask: ['本项目 WPS 批准清单与焊工名册？', '焊工资格证到期时间？']
+  },
+  {
+    id: 'dimension',
+    level: 'info',
+    match: [/DN\s?\d/i, /SCH\s?\d/i, /\d{3,5}\s*(mm)?$/i, /公差/i, /TOLERANCE/i],
+    title: '尺寸与公差',
+    points: [
+      '图纸尺寸链中的累积尺寸是分段制作的关键控制值，建议按"分段—总段—合拢"三级复测',
+      '注意图纸标注的单位（mm）与比例，避免按比例尺换算产生误差',
+      '关键尺寸（支撑环间距、环位置、接口坐标）单独列检验表'
+    ],
+    risks: ['尺寸链累积偏差到最后无法调整'],
+    ask: ['关键尺寸的允许偏差表？']
+  },
+  {
+    id: 'title-block',
+    level: 'info',
+    match: [/图号/i, /DWG/i, /REV/i, /版本/i, /工程号/i],
+    title: '图纸版本管理',
+    points: [
+      '确认手上是施工版（AFC/IFC）且为最新版次，避免用旧版施工',
+      '版次变更处（云线/三角标记）逐条对照变更内容',
+      '图纸与变更单、技术澄清（TQ）一并归档，交验时需对应'
+    ],
+    risks: ['按过期版次施工造成返工'],
+    ask: ['当前版次是否已批准施工？变更内容有哪些？']
+  },
+  {
+    id: 'insulation',
+    level: 'info',
+    match: [/保温/i, /绝热/i, /INSULATION/i, /涂装/i, /PAINT/i, /DFT/i],
+    title: '绝热与涂装',
+    points: [
+      '真空绝热结构注意夹层清洁度、露点与封口前检查',
+      '涂装前表面处理等级、盐分测试、干膜厚度按配套要求',
+      '焊接与涂装的先后顺序、可焊性影响提前确认'
+    ],
+    risks: ['夹层残留湿气影响真空度', '涂层未干即封闭'],
+    ask: ['夹层封口前的清洁度与露点要求？', '涂装配套与DFT限值？']
+  }
+]; exports.RULES = RULES;
+
+// 通用提醒（任何图纸都适用）
+ const BASELINE = [
+  '先确认版次是否为施工版，再对照变更单',
+  '关键尺寸、关键焊缝单独建检验表，不要只依赖最终检验',
+  '每个分段完成即报检，避免累积到最后一次性处理'
+]; exports.BASELINE = BASELINE;
+
+// ── 读图指引：按图纸类型给出「这张图是什么 / 按什么顺序读 / 与你岗位的关系」 ──
+ const DRAWING_TYPES = [
+  {
+    id: 'block-division',
+    match: [/分段划分/i, /制作流程/i, /总段/i, /筒节/i, /BLOCK\s*[ABC]/i],
+    label: '分段划分 / 制作流程图',
+    what: '把整台设备切成若干个"总段"，规定每段包含哪些筒节、部件，以及各段在什么地方合拢。核心是"怎么切、切完每段多重、每段重心在哪"。',
+    steps: [
+      '先看图签：图号、版次、共几页第几页——确认手上的版本能施工',
+      '找分段边界：图上每个总段之间的竖线/断口就是合拢口，记下位置',
+      '读尺寸链：顶部是分段尺寸（逐节/逐环间距），底部是该段总长，核对是否闭合',
+      '定位关键环：固定支撑环、滑动支撑环、真空环各在哪一节哪一段',
+      '看重心与重量表：每段重心标注 + 部件重量，用于吊装、翻身与强度核算'
+    ],
+    qc: [
+      '每个总段就是一个报检单元，分段完工即报检，别攒到最后',
+      '支撑环位置/同轴度、真空环间距是关键尺寸，单独列检验表',
+      '合拢口=现场焊口，需单独建台账、单独统计返修率',
+      '表列重量用于吊装核算，实际称重偏差大时要通知技术'
+    ]
+  },
+  {
+    id: 'iso',
+    match: [/ISO/i, /轴测/i, /单线/i, /ISOMETRIC/i, /SPOOL/i, /管段图/i],
+    label: '管道轴测图 / 管段图',
+    what: '用单线表示一段管道的走向、管件、阀门和焊口位置。核心是"从哪到哪、中间有什么、焊口在哪"。',
+    steps: [
+      '先看标题栏：管线号、管线等级（CLASS）、图号版次',
+      '沿流向读：起点（设备口/主管）→ 管件 → 阀门 → 终点，标出方向箭头',
+      '按标注读规格：DN/NPS、壁厚等级 SCH、材质、法兰面型式与压力等级',
+      '数焊口：图上焊口编号（W/FW 开头）逐个记录，区分厂内焊口与现场焊口',
+      '看材料表：核对管件数量、材质与图面是否一致'
+    ],
+    qc: [
+      '焊口编号是台账主键，必须与实物标记一致',
+      '现场焊口（FW）与厂内焊口分开统计，报检比例不同',
+      '法兰面型式（RF/FF/RTJ）、等级与垫片必须与等级表一致',
+      '管件材质与管线等级表中的材料一一对应，防止混用'
+    ]
+  },
+  {
+    id: 'pid',
+    match: [/P&ID/i, /PIPING\s*AND\s*INSTRUMENT/i, /工艺流程/i, /仪表/i],
+    label: 'P&ID 管道仪表流程图',
+    what: '表示工艺系统的连接关系：设备、管线、阀门、仪表、控制回路。核心是"谁连着谁、参数多少、怎么控制"。',
+    steps: [
+      '先认图例（LEGEND）：线型、阀门符号、仪表代号含义',
+      '找主流程：从进口到出口，沿主工艺线读一遍',
+      '读管线标注：管线号、规格、等级、保温/伴热要求',
+      '看仪表回路：位号（PI/TI/FT…）、控制阀、联锁标注',
+      '对照管线表/设备表：图上位号与表格是否一一对应'
+    ],
+    qc: [
+      '管线号与等级必须与管线表一致，这是所有检验文件的基础',
+      '仪表的安装位置、取源部件方向影响管线预制，需与技术确认',
+      '图上标注的试验/吹扫要求（如"需100%RT"）直接决定检验方案'
+    ]
+  },
+  {
+    id: 'bom',
+    match: [/材料表/i, /明细表/i, /BILL\s*OF\s*MATERIAL/i, /BOM/i, /MTO/i],
+    label: '材料表 / 明细表',
+    what: '列出该图范围内所有部件的序号、名称、规格、材质、数量。核心是"用多少、用什么"。',
+    steps: [
+      '先看表头：列的定义（序号/名称/规格/材质/数量/备注）',
+      '逐行核对名称与规格是否匹配（如 ELBOW 90 LR DN150）',
+      '注意备注列：常写"含附件""与XX共用"等关键信息',
+      '与图面对照：图上有而表里没有、表里有而图上没有的，都要提出来'
+    ],
+    qc: [
+      '材料表的材质与数量是领料、追溯的依据，错了会直接造成错用',
+      '注意单位（件/套/m），换算错误很常见',
+      '特殊件（异种钢、非标法兰）要有单独的技术确认'
+    ]
+  },
+  {
+    id: 'generic',
+    match: [],
+    label: '工程图纸',
+    what: '按图签、图面主体、标注、表格四个部分读。',
+    steps: [
+      '先看图签确认图号、版次、比例、单位',
+      '找主体视图，判断是平面/剖面/轴测',
+      '读尺寸与标注，注意基准和累积尺寸',
+      '看注释（NOTE）与表格，这里往往写着关键要求'
+    ],
+    qc: [
+      '版次与变更单先确认',
+      '注释里的要求常被忽略，要逐条对照'
+    ]
+  }
+]; exports.DRAWING_TYPES = DRAWING_TYPES;
+
+ function matchDrawingType(items) {
+  const all = (items || []).map(i => i.text).join('\n');
+  for (const t of exports.DRAWING_TYPES) {
+    if (t.match && t.match.length && t.match.some(re => re.test(all))) return t;
+  }
+  return exports.DRAWING_TYPES[exports.DRAWING_TYPES.length - 1];
+} exports.matchDrawingType = matchDrawingType;
+
+}, map: {} };
 __mods["screens/Dict.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _react = require('react');
 var _glossaryjs = require('../data/glossary.js');
 var _storejs = require('../lib/store.js');
