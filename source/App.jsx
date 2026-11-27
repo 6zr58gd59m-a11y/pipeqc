@@ -1,0 +1,48 @@
+import { useEffect, useState } from 'react';
+import './style.css';
+import Translate from './screens/Translate.jsx';
+import Minutes from './screens/Minutes.jsx';
+import Drawing from './screens/Drawing.jsx';
+import Dict from './screens/Dict.jsx';
+
+const TABS = [
+  { id: 'trans', label: '翻译', icon: '⇄' },
+  { id: 'min', label: '纪要', icon: '📝' },
+  { id: 'dwg', label: '图纸', icon: '📐' },
+  { id: 'dict', label: '术语', icon: '📚' }
+];
+
+export default function App() {
+  const [tab, setTab] = useState('trans');
+  const [toastMsg, setToastMsg] = useState(null);
+
+  useEffect(() => {
+    if (!toastMsg) return;
+    const t = setTimeout(() => setToastMsg(null), 2400);
+    return () => clearTimeout(t);
+  }, [toastMsg]);
+
+  function toast(msg) {
+    setToastMsg({ msg: String(msg), id: Date.now() + Math.random() });
+  }
+
+  return (
+    <div className="app">
+      <div className="screens">
+        <div className={'screen' + (tab === 'trans' ? '' : ' hidden')}><Translate toast={toast} /></div>
+        <div className={'screen' + (tab === 'min' ? '' : ' hidden')}><Minutes toast={toast} /></div>
+        <div className={'screen' + (tab === 'dwg' ? '' : ' hidden')}><Drawing toast={toast} /></div>
+        <div className={'screen' + (tab === 'dict' ? '' : ' hidden')}><Dict toast={toast} /></div>
+      </div>
+      <nav className="tabbar">
+        {TABS.map(t => (
+          <button key={t.id} className={'tab' + (tab === t.id ? ' active' : '')} onClick={() => setTab(t.id)}>
+            <span className="ico">{t.icon}</span>
+            <span>{t.label}</span>
+          </button>
+        ))}
+      </nav>
+      {toastMsg && <div className="toast" key={toastMsg.id}>{toastMsg.msg}</div>}
+    </div>
+  );
+}
