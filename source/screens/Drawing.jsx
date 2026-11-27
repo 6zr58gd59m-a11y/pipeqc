@@ -4,6 +4,7 @@ import { translateLines } from '../lib/translate.js';
 import { CATS, CAT_ORDER, annotate, summarize, toTSV } from '../lib/dwgparse.js';
 import { findTerms } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
+import { cleanOcrText } from '../lib/textclean.js';
 import { LEVELS } from '../data/knowledge.js';
 import { copyText } from '../lib/store.js';
 
@@ -48,6 +49,26 @@ export default function Drawing({ toast }) {
   const [shapes, setShapes] = useState([]);
   const [draft, setDraft] = useState(null);
   const [mmPerPx, setMmPerPx] = useState(null);
+
+  useEffect(() => {
+    try {
+      const sp = new URLSearchParams(location.search);
+      const t = sp.get('text') || sp.get('paste');
+      if (t && t.length > 3) {
+        const decoded = decodeURIComponent(t);
+        setPaste(decoded);
+        const lines = cleanOcrText(decoded).split('\n').filter(x => x.length > 1);
+        if (lines.length) {
+          const units = lines.map(x => ({ text: x, conf: 92, box: null }));
+          setItems(annotate(units));
+          setOcred({ lines, words: units, lineBoxes: units, image: null, confidence: null });
+          setTransLines(lines.map(src => ({ src, dst: '', terms: findTerms(src), state: 'paste' })));
+          setView('report');
+          setTimeout(() => toast('已从快捷指令导入 ' + lines.length + ' 行文字'), 300);
+        }
+      }
+    } catch (e) {}
+  }, []);
 
   const fileRef = useRef(null);
   const canvasRef = useRef(null);
@@ -241,12 +262,9 @@ export default function Drawing({ toast }) {
 
   const summary = summarize(items);
   const report = analyze(items);
-  const structure = report.structure;
 
   async function copyReport() {
-    const txt = buildReportText(report, {
-      dwgNo: structure.dwgNo, rev: structure.rev, units: items.length, byCat: summary.byCat
-    });
+    const txt = buildReportText(report, { byCat: summary.byCat });
     const ok = await copyText(txt);
     toast(ok ? '完整报告已复制（含图上文字 + 重点）' : '复制失败');
   }
@@ -308,7 +326,7 @@ export default function Drawing({ toast }) {
   }
 
   function parsePaste() {
-    const lines = paste.split('\n').map(t => t.trim()).filter(t => t.length > 1);
+    const lines = cleanOcrText(paste).split('\n').map(t => t.trim()).filter(t => t.length > 1);
     if (!lines.length) { toast('没有可解析的内容'); return; }
     const units = lines.map(t => ({ text: t, conf: 90, box: null }));
     setItems(annotate(units));
@@ -324,12 +342,33 @@ export default function Drawing({ toast }) {
     <div>
       <div style={{ marginTop: 4 }}>
         <div className="h1" style={{ fontSize: 22 }}>图纸</div>
-        <div className="sub" style={{ marginBottom: 0 }}>抽出文字并归类 · 在图上圈画标注 · 量尺寸</div>
+        <div className="sub" style={{ marginBottom: 0 }}>粘贴或导入文字 → 自动解析出结构和重点</div>
       </div>
 
       <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={onFile} />
 
+      <div className="card" style={{ marginTop: 12, borderColor: 'var(--accent)' }}>
+        <div className="row between" style={{ marginBottom: 6 }}>
+          <strong style={{ fontSize: 15 }}>① 粘贴图纸文字</strong>
+          <span className="tag ok">推荐 · 最准</span>
+        </div>
+        <div className="hint" style={{ marginBottom: 10 }}>
+          相册里长按图纸 → 全选拷贝 → 粘到这里；或用「快捷指令」自动提取系统 OCR 文字。纸质图纸走这条路才准。
+        </div>
+        <textarea className="textarea" rows={4} value={paste}
+          placeholder={'把图纸上的文字粘进来，例如：\nVACUUM RING - 2 -\nFIXED SUPPORT RING\n13890\nB1 筒节\n壳体 44.3t'}
+          onChange={e => setPaste(e.target.value)} />
+        <div className="row wrap" style={{ marginTop: 10 }}>
+          <button className="btn sm primary" onClick={parsePaste}>解析这些文字</button>
+          <button className="btn sm plain" onClick={() => setPaste('')}>清空</button>
+        </div>
+      </div>
+
       <div className="card" style={{ marginTop: 12 }}>
+        <div className="row between" style={{ marginBottom: 8 }}>
+          <strong style={{ fontSize: 15 }}>② 或者拍照识别</strong>
+          <span className="tag warn">仅适合截图/扫描件</span>
+        </div>
         {!img
           ? <button className="btn primary block" onClick={pickFile}>📷 拍照 / 从相册选图纸</button>
           : <div className="row wrap">
@@ -411,22 +450,42 @@ export default function Drawing({ toast }) {
                 <button className="btn sm ghost" onClick={() => setView('mark')}>看标注图</button>
               </div>
 
+              {report.stats.unusable && (
+                <div className="card" style={{ borderColor: 'var(--danger)' }}>
+                  <div style={{ fontWeight: 700, color: 'var(--danger)', marginBottom: 6 }}>
+                    ⚠ 这张图识别不可信，报告仅供参考
+                  </div>
+                  <div className="small" style={{ lineHeight: 1.75 }}>
+                    共识别 {report.stats.units} 个文字块，其中只有 <b>{report.stats.trusted}</b> 个达到可用置信度，
+                    另有 {report.stats.rejected} 个因太模糊被丢弃。
+                    <br />
+                    原因通常是：整张图纸拍进一张照片，字太小（每个字不到 10 像素），放大也无法恢复细节。
+                  </div>
+                  <div className="divider" />
+                  <div className="small muted" style={{ marginBottom: 6 }}>怎么拍才能读出来</div>
+                  <div className="small" style={{ lineHeight: 1.8 }}>
+                    1) 靠近拍，一次只拍一块——标题栏、某个总段、某张重量表，让它占满画面<br />
+                    2) 拍正、别歪，光线均匀、别反光<br />
+                    3) 同一屏尽量少放字，字高 ≥ 30 像素时识别才稳<br />
+                    4) 有 PDF/CAD 原文件的，直接把文字复制粘贴进来（下面的粘贴框），那样最准
+                  </div>
+                </div>
+              )}
+
               <div className="card">
                 <div className="section-title" style={{ margin: '0 0 8px' }}>图纸信息</div>
-                <div className="small">
-                  图号：{structure.dwgNo || '未识别'}　版次：{structure.rev || '未识别'}
-                </div>
+                <div className="small">图号：{report.dwgNo || '未识别'}　版次：{report.rev || '未识别'}</div>
                 <div className="row wrap" style={{ marginTop: 8 }}>
-                  <span className="tag">文字块 {summary.stats.total}</span>
-                  {summary.stats.uniqueLines > 0 && <span className="tag">管线号 {summary.stats.uniqueLines}</span>}
-                  {summary.stats.welds > 0 && <span className="tag">焊口 {summary.stats.welds}</span>}
-                  {summary.stats.bomRows > 0 && <span className="tag">材料表行 {summary.stats.bomRows}</span>}
-                  {summary.stats.lowConf > 0 && <span className="tag warn">存疑 {summary.stats.lowConf}</span>}
+                  <span className="tag">文字块 {report.stats.units}</span>
+                  <span className={'tag ' + (report.stats.trusted < 8 ? 'bad' : 'ok')}>可信 {report.stats.trusted}</span>
+                  <span className="tag ok">校验通过 {report.stats.ok}</span>
+                  {report.stats.warn > 0 && <span className="tag warn">待核 {report.stats.warn}</span>}
+                  {report.stats.low > 0 && <span className="tag warn">存疑 {report.stats.low}</span>}
                 </div>
               </div>
 
               <div className="card">
-                <div className="section-title" style={{ margin: '0 0 8px' }}>这张图怎么读</div>
+                <div className="section-title" style={{ margin: '0 0 8px' }}>这张图是什么</div>
                 <div style={{ fontWeight: 600, marginBottom: 6 }}>{report.guide.label}</div>
                 <div className="small" style={{ lineHeight: 1.75 }}>{report.guide.what}</div>
                 <div className="divider" />
@@ -448,48 +507,65 @@ export default function Drawing({ toast }) {
               </div>
 
               <div className="card">
-                <div className="section-title" style={{ margin: '0 0 8px' }}>识别到的结构</div>
-                <div className="small" style={{ lineHeight: 1.9 }}>
-                  <div>总段：{structure.blocks.length ? structure.blocks.join(' / ') : '未识别'}</div>
-                  {structure.rings.length > 0 && <div>真空环：{structure.rings.join('、')}</div>}
-                  {structure.feats.length > 0 && <div>关键结构：{structure.feats.join('、')}</div>}
-                </div>
+                <div className="section-title" style={{ margin: '0 0 8px' }}>结构清单</div>
+                {report.blocks.length === 0 && <div className="small muted">未识别到分段结构（可能需要重拍或提高清晰度）</div>}
+                {report.blocks.map(b => (
+                  <div key={b.block} style={{ padding: '8px 0', borderBottom: '0.5px solid var(--line)' }}>
+                    <div style={{ fontWeight: 600 }}>{b.block} 段
+                      {b.weightSum != null && <span className="tag ok" style={{ marginLeft: 8 }}>{b.weightSum}t</span>}
+                    </div>
+                    <div className="small" style={{ color: 'var(--muted)', marginTop: 3 }}>
+                      {b.courses.length ? '筒节 ' + b.courses.join(' / ') : '筒节未识别'}
+                      {b.rings.length ? '　·　真空环 VR-' + b.rings.join('、VR-') : ''}
+                    </div>
+                  </div>
+                ))}
+                {report.rings.length > 0 && (
+                  <div className="small" style={{ marginTop: 8, color: 'var(--muted)' }}>
+                    {report.rings.map(r => 'VR-' + r.ring + (r.course ? '→' + r.course : '→?')).join('　')}
+                  </div>
+                )}
+              </div>
+
+              <div className="card">
+                <div className="section-title" style={{ margin: '0 0 8px' }}>自动校验</div>
+                {report.checks.length === 0 && <div className="small muted">没有可校验的项目</div>}
+                {report.checks.map((c, i) => (
+                  <div key={i} style={{ padding: '8px 0', borderBottom: i < report.checks.length - 1 ? '0.5px solid var(--line)' : 'none' }}>
+                    <div className="row" style={{ alignItems: 'flex-start' }}>
+                      <span style={{
+                        flex: 'none', width: 18, textAlign: 'center', fontWeight: 700,
+                        color: c.level === 'ok' ? 'var(--ok)' : c.level === 'warn' ? 'var(--danger)' : 'var(--muted)'
+                      }}>{c.level === 'ok' ? '✓' : c.level === 'warn' ? '!' : '·'}</span>
+                      <div className="grow">
+                        <div style={{ fontWeight: 600, fontSize: 14 }}>{c.title}</div>
+                        <div className="small" style={{ color: 'var(--muted)', marginTop: 2, lineHeight: 1.65 }}>{c.detail}</div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
 
               {['key', 'warn', 'info'].map(lv => {
                 const list = report.hits.filter(h => h.rule.level === lv);
                 if (!list.length) return null;
-                const meta = LEVELS[lv] || { label: lv };
+                const meta2 = LEVELS[lv] || { label: lv };
                 return (
                   <div key={lv} style={{ marginBottom: 4 }}>
-                    <div className="section-title">{meta.label}（{list.length}）</div>
+                    <div className="section-title">{meta2.label}（{list.length}）</div>
                     {list.map(h => (
                       <div className="card" key={h.rule.id}>
                         <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6 }}>{h.rule.title}</div>
-                        {h.evidence.length > 0 && (
-                          <div className="small muted" style={{ marginBottom: 8 }}>
-                            依据：{h.evidence.join('、')}
-                          </div>
-                        )}
+                        <div className="small muted" style={{ marginBottom: 8 }}>依据：{h.evidence.join('、')}</div>
                         {h.rule.points.map((pt, i) => (
-                          <div className="small" key={i} style={{ lineHeight: 1.75, paddingLeft: 12, textIndent: -12 }}>
-                            · {pt}
-                          </div>
+                          <div className="small" key={i} style={{ lineHeight: 1.75, paddingLeft: 12, textIndent: -12 }}>· {pt}</div>
                         ))}
-                        {h.rule.risks && h.rule.risks.length > 0 && (
-                          <div style={{ marginTop: 10 }}>
-                            {h.rule.risks.map((r, i) => (
-                              <div key={i} className="small" style={{ color: 'var(--danger)', lineHeight: 1.7 }}>⚠ {r}</div>
-                            ))}
-                          </div>
-                        )}
-                        {h.rule.ask && h.rule.ask.length > 0 && (
-                          <div style={{ marginTop: 10 }}>
-                            {h.rule.ask.map((q, i) => (
-                              <div key={i} className="small" style={{ color: 'var(--accent)', lineHeight: 1.7 }}>？ {q}</div>
-                            ))}
-                          </div>
-                        )}
+                        {h.rule.risks && h.rule.risks.map((r, i) => (
+                          <div key={i} className="small" style={{ color: 'var(--danger)', lineHeight: 1.7, marginTop: 4 }}>⚠ {r}</div>
+                        ))}
+                        {h.rule.ask && h.rule.ask.map((q, i) => (
+                          <div key={i} className="small" style={{ color: 'var(--accent)', lineHeight: 1.7, marginTop: 4 }}>？ {q}</div>
+                        ))}
                       </div>
                     ))}
                   </div>
@@ -518,7 +594,7 @@ export default function Drawing({ toast }) {
               ))}
 
               <div className="hint" style={{ marginTop: 4 }}>
-                重点与注意事项是根据图上文字特征匹配质检知识库得出的提示，需结合图纸、规格书和 ITP 确认，不能直接当验收依据。
+                结构归属是按文字位置推断的；校验项是自动比对结果，需你结合原图确认。重点清单来自规则库，判据以规格书和 ITP 为准。
               </div>
             </>
           )}
@@ -546,13 +622,6 @@ export default function Drawing({ toast }) {
         </>
       )}
 
-      <div className="section-title">或者：粘贴图纸上的文字</div>
-      <div className="card">
-        <textarea className="textarea" rows={3} value={paste}
-          placeholder={'例：\n1049-P-012  A106 Gr.B DN150 SCH40\nELBOW 90 LR DN150 BW'}
-          onChange={e => setPaste(e.target.value)} />
-        <button className="btn sm ghost" style={{ marginTop: 10 }} onClick={parsePaste}>按行解析</button>
-      </div>
     </div>
   );
 }

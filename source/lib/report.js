@@ -1,85 +1,232 @@
-// 解析引擎：把图纸上的文字特征 → 质检重点清单
+// 解析引擎 v2：基于坐标做关联 + 一致性校验，而不只是贴标签
 import { RULES, LEVELS, BASELINE, matchDrawingType } from '../data/knowledge.js';
 import { CATS, CAT_ORDER } from './dwgparse.js';
 
 function uniq(a) { return Array.from(new Set(a)); }
 
-// 找出触发规则的具体原文，便于人工核对
-function evidence(items, patterns) {
+// 每个文字块补上中心点，便于算"最近邻"
+function prep(items) {
   const out = [];
   for (const it of items || []) {
-    for (const re of patterns) {
-      if (re.test(it.text)) { out.push(it.text); break; }
-    }
+    const b = it.box;
+    out.push({
+      text: (it.text || '').trim(),
+      conf: typeof it.conf === 'number' ? it.conf : 90,
+      cat: it.cat,
+      box: b || null,
+      cx: b ? (b.x0 + b.x1) / 2 : null,
+      cy: b ? (b.y0 + b.y1) / 2 : null
+    });
   }
-  return uniq(out).slice(0, 6);
+  // 归一化尺度（宽高分开，避免长条图纸把距离算歪）
+  let maxX = 1, maxY = 1;
+  for (const o of out) {
+    if (o.cx != null) { maxX = Math.max(maxX, o.cx); maxY = Math.max(maxY, o.cy); }
+  }
+  for (const o of out) {
+    if (o.cx != null) { o.nx = o.cx / maxX; o.ny = o.cy / maxY; }
+  }
+  return out;
 }
 
-// 从图纸文字里抽结构信息
-export function extractStructure(items) {
-  const texts = (items || []).map(i => i.text);
-  const all = texts.join('\n');
-  const upper = all.toUpperCase();
+const RE_COURSE = /^([ABC])\s?(\d{1,2})\b/;
+const RE_BLOCK = /([ABC])\s*总段|BLOCK\s*([ABC])/i;
+const RE_RING = /(?:VR|VACUUM\s*RING|真空环)\s*[-–—:：]?\s*(\d{1,2})/i;
+const RE_WEIGHT = /(\d+(?:\.\d+)?)\s*(?:t|T|吨)\b/;
+const RE_TOTAL = /\b(\d{4,6})\b/;
 
-  // 真空环编号（兼容 VR-1 / VACUUM RING - 1 - / 真空环1 等写法）
-  const rings = new Set();
-  let m;
-  const patterns = [
-    /VR\s*[-–—]?\s*(\d+)/gi,
-    /VACUUM\s*RING\s*[-–—]?\s*(\d+)/gi,
-    /真空环\s*[-–—:：]?\s*VR?\s*[-–—]?\s*(\d+)/g,
-    /真空环[^0-9]{0,10}(\d+)/g
-  ];
-  for (const re of patterns) {
-    re.lastIndex = 0;
-    while ((m = re.exec(all))) rings.add(m[1]);
-  }
-  const ringList = Array.from(rings)
-    .map(n => ({ n: parseInt(n, 10), label: 'VR-' + n }))
-    .filter(x => !isNaN(x.n))
-    .sort((a, b) => a.n - b.n)
-    .map(x => x.label);
-
-  // 总段
-  const blocks = new Set();
-  const reBlk = /([ABC])\s*总段/gi;
-  while ((m = reBlk.exec(all))) blocks.add(m[1].toUpperCase());
-  const reBlockEN = /BLOCK\s*([ABC])\b/gi;
-  while ((m = reBlockEN.exec(upper))) blocks.add(m[1].toUpperCase());
-
-  // 筒节
-  const courses = uniq(texts.filter(t => /筒节|SHELL\s*COURSE/i.test(t)).slice(0, 20));
-
-  // 特殊结构
-  const feats = [];
-  if (/固定支撑环|FIXED\s*SUPPORT\s*RING/i.test(all)) feats.push('固定支撑环');
-  if (/滑动支撑环|SLIDING\s*SUPPORT\s*RING/i.test(all)) feats.push('滑动支撑环');
-  if (/真空环|VACUUM\s*RING/i.test(all)) feats.push('真空环 / 真空夹层');
-  if (/封头|HEAD\b/i.test(all)) feats.push('封头');
-  if (/重心|C\.?G\.?/i.test(all)) feats.push('重心标注');
-  if (/合拢|现场焊/i.test(all)) feats.push('合拢口 / 现场焊口');
-  if (/水压|HYDRO|气密|沉降/i.test(all)) feats.push('水压 / 气密 / 沉降试验');
-
-  // 图签字段
-  const dwgNo = (texts.join(' ').match(/[A-Z]{2,4}\d{4,}P\d{3,}/i) || [])[0] || null;
-  const rev = (texts.join(' ').match(/\bREV[.:\s]*([A-Z0-9]{1,3})\b/i) || [])[1] || null;
-
+function classifyItem(o) {
+  const t = o.text;
+  const course = t.match(RE_COURSE);
+  const block = t.match(RE_BLOCK);
+  const ring = t.match(RE_RING);
+  const weight = t.match(RE_WEIGHT);
   return {
-    rings: ringList,
-    blocks: Array.from(blocks).sort(),
-    courses,
-    feats,
-    dwgNo,
-    rev,
-    hasCG: /重心/.test(all)
+    course: course ? course[1].toUpperCase() + course[2] : null,
+    block: block ? (block[1] || block[2]).toUpperCase() : null,
+    ring: ring ? parseInt(ring[1], 10) : null,
+    weight: weight ? parseFloat(weight[1]) : null
   };
 }
 
+// 用坐标找最近的目标文字（只认已标注为"筒节/总段"的块，避免乱配）
+function nearest(o, pool) {
+  if (o.nx == null || !pool.length) return null;
+  let best = null, bestD = Infinity;
+  for (const p of pool) {
+    if (p.nx == null) continue;
+    const dx = p.nx - o.nx, dy = p.ny - o.ny;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    if (d < bestD) { bestD = d; best = p; }
+  }
+  return best ? { item: best, d: bestD } : null;
+}
+
 export function analyze(items) {
-  const list = items || [];
+  const list = prep(items);
+  const all = list.map(o => Object.assign({}, o, classifyItem(o)));
+  // 只让「可信文字」参与结构与规则判断，避免 30% 置信度的垃圾触发一堆规则
+  const units = all.filter(u => u.conf >= 55 && /[A-Za-z0-9\u4e00-\u9fff]{2}/.test(u.text));
+  const rejected = all.length - units.length;
+
+  // 无坐标时按文字先后顺序推断归属：Block A → A1 筒节 → ... 后面的重量/尺寸归到当前段
+  let ctxBlock = null, ctxCourse = null;
+  for (const u of units) {
+    if (u.course) { ctxCourse = u.course; ctxBlock = u.course[0]; }
+    else if (u.block) { ctxBlock = u.block; }
+    u.ctxBlock = ctxBlock;
+    u.ctxCourse = ctxCourse;
+  }
+
+  // 锚点：筒节标签（用来判定"这个环/这个尺寸属于哪一节"）
+  const anchors = units.filter(u => u.course);
+  const blocks = {};
+  for (const u of units) {
+    if (u.container) continue;
+    if (u.block) {
+      blocks[u.block] = blocks[u.block] || { block: u.block, courses: new Set(), totals: [], weights: [], rings: [] };
+    }
+    if (u.course) {
+      const b = u.course[0];
+      blocks[b] = blocks[b] || { block: b, courses: new Set(), totals: [], weights: [], rings: [] };
+      blocks[b].courses.add(u.course);
+    }
+  }
+
+  // 环 → 最近筒节 → 所属段
+  const rings = [];
+  for (const u of units) {
+    if (u.ring == null) continue;
+    const n = nearest(u, anchors);
+    let course = n && n.d < 0.35 ? n.item.course : null;
+    if (!course && u.nx == null && u.ctxCourse) course = u.ctxCourse;
+    rings.push({ ring: u.ring, course, block: course ? course[0] : null, near: n ? Math.round(n.d * 100) : null });
+  }
+  // 同号环去重（同一标签可能被识别多次），保留有归属的那条
+  const ringMap = new Map();
+  for (const r of rings) {
+    const prev = ringMap.get(r.ring);
+    if (!prev || (!prev.course && r.course)) ringMap.set(r.ring, r);
+  }
+  const ringList = Array.from(ringMap.values()).sort((a, b) => a.ring - b.ring);
+  for (const r of ringList) {
+    if (r.block && blocks[r.block]) blocks[r.block].rings.push(r.ring);
+  }
+
+  // 尺寸 / 重量 → 最近筒节 → 所属段
+  for (const u of units) {
+    if (u.course || u.ring != null) continue;
+    if (u.weight != null) {
+      const n = nearest(u, anchors);
+      let b = n && n.d < 0.4 && n.item.course ? n.item.course[0] : null;
+      if (!b && u.nx == null && u.ctxBlock) b = u.ctxBlock;
+      if (b && blocks[b]) blocks[b].weights.push(u.weight);
+      continue;
+    }
+    const m = u.text.match(RE_TOTAL);
+    if (m) {
+      const n = nearest(u, anchors);
+      let b = n && n.d < 0.4 && n.item.course ? n.item.course[0] : null;
+      if (!b && u.nx == null && u.ctxBlock) b = u.ctxBlock;
+      if (b && blocks[b]) blocks[b].totals.push(parseInt(m[1], 10));
+    }
+  }
+
+  const blockList = Object.values(blocks)
+    .map(b => ({
+      block: b.block,
+      courses: Array.from(b.courses).sort(),
+      rings: uniq(b.rings).sort((x, y) => x - y),
+      weightSum: b.weights.length ? Math.round(b.weights.reduce((s, w) => s + w, 0) * 10) / 10 : null,
+      weightCount: b.weights.length,
+      totals: b.totals
+    }))
+    .sort((a, b) => a.block.localeCompare(b.block));
+
+  // ── 一致性校验 ──
+  const checks = [];
+  const push = (level, title, detail) => checks.push({ level, title, detail });
+
+  // 1) 环编号连续性
+  if (ringList.length) {
+    const nums = ringList.map(r => r.ring);
+    const max = Math.max.apply(null, nums);
+    const missing = [];
+    for (let i = 1; i <= max; i++) if (!nums.includes(i)) missing.push(i);
+    if (missing.length) push('warn', '真空环编号不连续', '已识别 ' + nums.join('、') + '，缺少 ' + missing.map(n => 'VR-' + n).join('、') + '（可能漏识别，也可能图面确实没有）');
+    else push('ok', '真空环编号连续', 'VR-1 ~ VR-' + max + ' 全部识别到');
+  }
+
+  // 2) 环归属是否都判得出
+  const noCourse = ringList.filter(r => !r.course);
+  if (ringList.length && noCourse.length) {
+    push('warn', '有真空环未定位到筒节', noCourse.map(r => 'VR-' + r.ring).join('、') + '：周围没找到筒节标签，需人工核对它装在哪一节');
+  } else if (ringList.length) {
+    push('ok', '真空环归属清晰', ringList.map(r => 'VR-' + r.ring + '→' + r.course).join('  '));
+  }
+
+  // 3) 筒节编号连续性
+  for (const b of blockList) {
+    if (!b.courses.length) continue;
+    const nums = b.courses.map(c => parseInt(c.slice(1), 10)).filter(n => !isNaN(n)).sort((x, y) => x - y);
+    const max = Math.max.apply(null, nums);
+    const missing = [];
+    for (let i = 1; i <= max; i++) if (!nums.includes(i)) missing.push(i);
+    const label = b.block + ' 段筒节';
+    if (missing.length) push('warn', label + '编号不连续', b.courses.join('、') + '，缺 ' + missing.map(n => b.block + n).join('、'));
+    else push('ok', label + '完整', b.courses.join('、') + '（共 ' + nums.length + ' 节）');
+  }
+
+  // 4) 重量合计
+  for (const b of blockList) {
+    if (b.weightSum == null) continue;
+    push('info', b.block + ' 段重量合计', '图上读到 ' + b.weightCount + ' 个重量，合计 ' + b.weightSum + ' t（表格若被裁切，这个数会偏小）');
+  }
+
+  // 5) 标题栏要素
+  const allText = units.map(o => o.text).join('\n');
+  const dwgNo = (allText.match(/[A-Z]{2,4}\d{3,}P\d{2,}/i) || [])[0] || null;
+  const rev = (allText.match(/\bREV[.:\s]*([A-Z0-9]{1,3})\b/i) || [])[1] || null;
+  const hasPage = /共\s*\d+\s*页|PAGE/i.test(allText);
+  const hasScale = /\bSCALE\b|比例/i.test(allText);
+  const tbMissing = [];
+  if (!dwgNo) tbMissing.push('图号');
+  if (!rev) tbMissing.push('版次');
+  if (!hasPage) tbMissing.push('页码');
+  if (!hasScale) tbMissing.push('比例');
+  if (tbMissing.length) push('warn', '标题栏信息不全', '没识别到：' + tbMissing.join('、') + '。多为没拍全标题栏或字太小，建议单独拍标题栏再解析一次');
+  else push('ok', '标题栏信息齐全', '图号 / 版次 / 页码 / 比例 均已识别');
+
+  // 6) 关键结构成对性（这类双壁罐的常识）
+  const hasFixed = /FIXED\s*SUPPORT\s*RING|固定支撑环/i.test(allText);
+  const hasSliding = /SLIDING\s*SUPPORT\s*RING|滑动支撑环/i.test(allText);
+  if (hasFixed && !hasSliding) push('warn', '只找到固定支撑环', '没找到滑动支撑环——双壁罐通常一固一滑成对出现，确认是否在其它页');
+  if (hasSliding && !hasFixed) push('warn', '只找到滑动支撑环', '没找到固定支撑环，确认是否在其它页');
+  if (hasFixed && hasSliding) push('ok', '支撑环成对', '固定环 + 滑动环都在图上');
+
+  if (/重心/.test(allText) && !blockList.some(b => b.weightSum != null)) {
+    push('warn', '有重心无重量', '图上标了重心但没读到重量表——吊装核算需要重量，确认是否被裁切');
+  }
+
+  // 7) 存疑文字
+  const low = list.filter(o => o.conf < 60);
+  if (low.length) {
+    push('warn', '存疑文字 ' + low.length + ' 处', low.slice(0, 6).map(o => '「' + o.text + '」' + o.conf + '%').join('、'));
+  }
+
+  // 8) 重复出现的条目（可能重复标注，也可能漏改）
+  const seen = new Map();
+  for (const u of units) {
+    const k = u.text.replace(/\s+/g, ' ').toLowerCase();
+    seen.set(k, (seen.get(k) || 0) + 1);
+  }
+  const dups = Array.from(seen.entries()).filter(([k, v]) => v > 1 && k.length > 3).slice(0, 5);
+  if (dups.length) push('info', '重复出现的文字', dups.map(([k, v]) => k + ' ×' + v).join('、'));
+
+  // ── 知识库规则 ──
   const hits = [];
   for (const rule of RULES) {
-    const ev = evidence(list, rule.match);
+    const ev = uniq(units.filter(u => rule.match.some(re => re.test(u.text))).map(u => u.text)).slice(0, 6);
     if (ev.length) hits.push({ rule, evidence: ev });
   }
   hits.sort((a, b) => {
@@ -87,63 +234,83 @@ export function analyze(items) {
     const ob = LEVELS[b.rule.level] ? LEVELS[b.rule.level].order : 9;
     return oa - ob;
   });
+
   return {
+    guide: matchDrawingType(items),
+    blocks: blockList,
+    rings: ringList,
+    checks,
     hits,
-    guide: matchDrawingType(list),
-    structure: extractStructure(list),
-    counts: {
-      key: hits.filter(h => h.rule.level === 'key').length,
-      warn: hits.filter(h => h.rule.level === 'warn').length,
-      info: hits.filter(h => h.rule.level === 'info').length
+    dwgNo, rev,
+    stats: {
+      units: list.length,
+      trusted: units.length,
+      rejected,
+      ok: checks.filter(c => c.level === 'ok').length,
+      warn: checks.filter(c => c.level === 'warn').length,
+      low: low.length,
+      // 可信文字太少 → 报告不可用
+      unusable: units.length < 8
     }
   };
 }
 
 export function buildReportText(report, meta) {
   const L = [];
-  const st = report.structure || {};
   L.push('图纸解析报告');
   L.push('════════════════════');
-  if (meta && meta.dwgNo) L.push('图号：' + meta.dwgNo);
-  if (meta && meta.rev) L.push('版次：' + meta.rev);
-  L.push('识别文字块：' + ((meta && meta.units) || 0) + ' 个');
+  L.push('图号：' + (report.dwgNo || '未识别') + '　版次：' + (report.rev || '未识别'));
+  L.push('文字块：' + (report.stats.units || 0) + '　校验：' + report.stats.ok + ' 项通过 / ' + report.stats.warn + ' 项待核');
   L.push('');
+
   if (report.guide) {
-    L.push('【这张图怎么读】' + report.guide.label);
+    L.push('【这张图是什么】' + report.guide.label);
     L.push(report.guide.what);
     L.push('读图顺序：');
-    report.guide.steps.forEach((st, i) => L.push('  ' + (i + 1) + ') ' + st));
+    report.guide.steps.forEach((s, i) => L.push('  ' + (i + 1) + ') ' + s));
     if (report.guide.qc && report.guide.qc.length) {
-      L.push('与质检相关的点：');
+      L.push('与质检相关：');
       report.guide.qc.forEach(q => L.push('  · ' + q));
     }
     L.push('');
   }
 
-  L.push('【识别到的结构】');
-  L.push('总段：' + (st.blocks && st.blocks.length ? st.blocks.join(' / ') : '未识别'));
-  if (st.rings && st.rings.length) L.push('真空环：' + st.rings.join('、'));
-  if (st.feats && st.feats.length) L.push('关键结构：' + st.feats.join('、'));
+  L.push('【结构清单】');
+  if (report.blocks.length) {
+    for (const b of report.blocks) {
+      const parts = [];
+      parts.push(b.block + ' 段');
+      if (b.courses.length) parts.push('筒节 ' + b.courses.join('/'));
+      if (b.rings.length) parts.push('真空环 VR-' + b.rings.join('、VR-'));
+      if (b.weightSum != null) parts.push('重量合计 ' + b.weightSum + 't');
+      L.push('  · ' + parts.join('　|　'));
+    }
+  } else {
+    L.push('  · 未识别到分段结构');
+  }
   L.push('');
 
-  const groups = [
-    ['key', '【重点】'],
-    ['warn', '【注意事项】'],
-    ['info', '【其他】']
-  ];
+  L.push('【自动校验】');
+  for (const c of report.checks) {
+    const mark = c.level === 'ok' ? '✓' : c.level === 'warn' ? '!' : '·';
+    L.push(mark + ' ' + c.title + '：' + c.detail);
+  }
+  L.push('');
+
+  const groups = [['key', '【重点】'], ['warn', '【注意事项】'], ['info', '【其他】']];
   for (const [lv, title] of groups) {
     const list = report.hits.filter(h => h.rule.level === lv);
     if (!list.length) continue;
     L.push(title);
     list.forEach((h, i) => {
-      L.push((i + 1) + '. ' + h.rule.title + (h.evidence.length ? '（依据：' + h.evidence.join('、') + '）' : ''));
+      L.push((i + 1) + '. ' + h.rule.title + '（依据：' + h.evidence.join('、') + '）');
       h.rule.points.forEach(p => L.push('   · ' + p));
-      if (h.rule.risks && h.rule.risks.length) h.rule.risks.forEach(r => L.push('   ⚠ ' + r));
-      if (h.rule.ask && h.rule.ask.length) h.rule.ask.forEach(q => L.push('   ? ' + q));
+      if (h.rule.risks) h.rule.risks.forEach(r => L.push('   ⚠ ' + r));
+      if (h.rule.ask) h.rule.ask.forEach(q => L.push('   ? ' + q));
     });
     L.push('');
   }
-  // 图上文字：按类别全列
+
   if (meta && meta.byCat) {
     L.push('【图上写了什么】');
     for (const k of CAT_ORDER) {
@@ -159,6 +326,6 @@ export function buildReportText(report, meta) {
   BASELINE.forEach(b => L.push('· ' + b));
   L.push('');
   L.push('——————————');
-  L.push('以上为基于图纸文字特征的规则化提示，需由工程师结合图纸、规格书与 ITP 确认，不能直接作为验收依据。');
+  L.push('说明：结构归属由文字位置推断，校验项为自动比对结果；以上均需工程师结合图纸原图、规格书与 ITP 确认，不能直接作为验收依据。');
   return L.join('\n');
 }
