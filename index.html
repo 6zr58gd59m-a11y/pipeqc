@@ -2447,6 +2447,7 @@ var _knowledgejs = require('../data/knowledge.js');
 var _storejs = require('../lib/store.js');
 
 const VIEWS = [
+  { id: 'img', label: '看图' },
   { id: 'mark', label: '标注' },
   { id: 'report', label: '解析报告' },
   { id: 'trans', label: '翻译' }
@@ -2466,7 +2467,7 @@ const MARK_COLOR = '#E11D48';
   const [img, setImg] = _react.useState.call(void 0, null);
   const [ocred, setOcred] = _react.useState.call(void 0, null);
   const [items, setItems] = _react.useState.call(void 0, []);
-  const [view, setView] = _react.useState.call(void 0, 'mark');
+  const [view, setView] = _react.useState.call(void 0, 'img');
   const [busy, setBusy] = _react.useState.call(void 0, false);
   const [status, setStatus] = _react.useState.call(void 0, '');
   const [pct, setPct] = _react.useState.call(void 0, 0);
@@ -2763,15 +2764,31 @@ const MARK_COLOR = '#E11D48';
     toast(ok ? '已复制' : '复制失败');
   }
 
-  function parsePaste() {
-    const lines = _textcleanjs.cleanOcrText.call(void 0, paste).split('\n').map(t => t.trim()).filter(t => t.length > 1);
-    if (!lines.length) { toast('没有可解析的内容'); return; }
+  function applyText(raw, source) {
+    const lines = _textcleanjs.cleanOcrText.call(void 0, raw).split('\n').map(t => t.trim()).filter(t => t.length > 1);
+    if (!lines.length) { toast('没有可解析的内容'); return 0; }
     const units = lines.map(t => ({ text: t, conf: 90, box: null }));
     setItems(_dwgparsejs.annotate.call(void 0, units));
     setOcred({ lines: lines, words: units, lineBoxes: units, image: null, confidence: null });
     setTransLines(lines.map(src => ({ src, dst: '', terms: _glossaryjs.findTerms.call(void 0, src), state: 'paste' })));
     setView('report');
-    toast('解析出 ' + lines.length + ' 行');
+    toast((source || '') + '解析出 ' + lines.length + ' 行');
+    return lines.length;
+  }
+
+  function parsePaste() { applyText(paste, ''); }
+
+  // 从剪贴板读取（配合 iOS 实况文本：长按图片→全选→拷贝→点这里）
+  async function pasteFromClipboard() {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('no api');
+      const t = await navigator.clipboard.readText();
+      if (!t || t.trim().length < 3) { toast('剪贴板里没有文字，先长按图片选字拷贝'); return; }
+      setPaste(t);
+      applyText(t, '已粘贴，');
+    } catch (e) {
+      toast('读不到剪贴板：请长按图片 → 全选 → 拷贝，再点「粘贴并解析」');
+    }
   }
 
   const cats = _dwgparsejs.CAT_ORDER.filter(k => summary.byCat[k] && summary.byCat[k].length > 0);
@@ -2797,7 +2814,8 @@ const MARK_COLOR = '#E11D48';
           placeholder: '把图纸上的文字粘进来，例如：\nVACUUM RING - 2 -\nFIXED SUPPORT RING\n13890\nB1 筒节\n壳体 44.3t',
           onChange: e => setPaste(e.target.value),} )
         , React.createElement('div', { className: "row wrap" , style: { marginTop: 10 },}
-          , React.createElement('button', { className: "btn sm primary"  , onClick: parsePaste,}, "解析这些文字")
+          , React.createElement('button', { className: "btn sm primary"  , onClick: pasteFromClipboard,}, "📋 粘贴并解析" )
+          , React.createElement('button', { className: "btn sm ghost"  , onClick: parsePaste,}, "解析框内文字")
           , React.createElement('button', { className: "btn sm plain"  , onClick: () => setPaste(''),}, "清空")
         )
       )
@@ -2847,6 +2865,15 @@ const MARK_COLOR = '#E11D48';
               React.createElement('button', { key: v.id, className: 'seg-item' + (view === v.id ? ' on' : ''), style: { flex: 1 },
                 onClick: () => setView(v.id),}, v.label)
             ))
+          )
+
+          , view === 'img' && img && (
+            React.createElement('div', { className: "card",}
+              , React.createElement('div', { className: "hint", style: { marginBottom: 10 },}
+                , React.createElement('b', null, "长按图片 → 系统会框出文字 → 全选 → 拷贝"      ), "，然后回到上面点「📋 粘贴并解析」。图片不出手机，识别由 iOS 本地完成。"
+              )
+              , React.createElement('img', { src: img, alt: "图纸", style: { width: '100%', display: 'block', borderRadius: 8, background: '#fff' },} )
+            )
           )
 
           , view === 'mark' && img && (

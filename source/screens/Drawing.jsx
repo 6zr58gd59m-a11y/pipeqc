@@ -9,6 +9,7 @@ import { LEVELS } from '../data/knowledge.js';
 import { copyText } from '../lib/store.js';
 
 const VIEWS = [
+  { id: 'img', label: '看图' },
   { id: 'mark', label: '标注' },
   { id: 'report', label: '解析报告' },
   { id: 'trans', label: '翻译' }
@@ -28,7 +29,7 @@ export default function Drawing({ toast }) {
   const [img, setImg] = useState(null);
   const [ocred, setOcred] = useState(null);
   const [items, setItems] = useState([]);
-  const [view, setView] = useState('mark');
+  const [view, setView] = useState('img');
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [pct, setPct] = useState(0);
@@ -325,15 +326,31 @@ export default function Drawing({ toast }) {
     toast(ok ? '已复制' : '复制失败');
   }
 
-  function parsePaste() {
-    const lines = cleanOcrText(paste).split('\n').map(t => t.trim()).filter(t => t.length > 1);
-    if (!lines.length) { toast('没有可解析的内容'); return; }
+  function applyText(raw, source) {
+    const lines = cleanOcrText(raw).split('\n').map(t => t.trim()).filter(t => t.length > 1);
+    if (!lines.length) { toast('没有可解析的内容'); return 0; }
     const units = lines.map(t => ({ text: t, conf: 90, box: null }));
     setItems(annotate(units));
     setOcred({ lines: lines, words: units, lineBoxes: units, image: null, confidence: null });
     setTransLines(lines.map(src => ({ src, dst: '', terms: findTerms(src), state: 'paste' })));
     setView('report');
-    toast('解析出 ' + lines.length + ' 行');
+    toast((source || '') + '解析出 ' + lines.length + ' 行');
+    return lines.length;
+  }
+
+  function parsePaste() { applyText(paste, ''); }
+
+  // 从剪贴板读取（配合 iOS 实况文本：长按图片→全选→拷贝→点这里）
+  async function pasteFromClipboard() {
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('no api');
+      const t = await navigator.clipboard.readText();
+      if (!t || t.trim().length < 3) { toast('剪贴板里没有文字，先长按图片选字拷贝'); return; }
+      setPaste(t);
+      applyText(t, '已粘贴，');
+    } catch (e) {
+      toast('读不到剪贴板：请长按图片 → 全选 → 拷贝，再点「粘贴并解析」');
+    }
   }
 
   const cats = CAT_ORDER.filter(k => summary.byCat[k] && summary.byCat[k].length > 0);
@@ -359,7 +376,8 @@ export default function Drawing({ toast }) {
           placeholder={'把图纸上的文字粘进来，例如：\nVACUUM RING - 2 -\nFIXED SUPPORT RING\n13890\nB1 筒节\n壳体 44.3t'}
           onChange={e => setPaste(e.target.value)} />
         <div className="row wrap" style={{ marginTop: 10 }}>
-          <button className="btn sm primary" onClick={parsePaste}>解析这些文字</button>
+          <button className="btn sm primary" onClick={pasteFromClipboard}>📋 粘贴并解析</button>
+          <button className="btn sm ghost" onClick={parsePaste}>解析框内文字</button>
           <button className="btn sm plain" onClick={() => setPaste('')}>清空</button>
         </div>
       </div>
@@ -410,6 +428,15 @@ export default function Drawing({ toast }) {
                 onClick={() => setView(v.id)}>{v.label}</button>
             ))}
           </div>
+
+          {view === 'img' && img && (
+            <div className="card">
+              <div className="hint" style={{ marginBottom: 10 }}>
+                <b>长按图片 → 系统会框出文字 → 全选 → 拷贝</b>，然后回到上面点「📋 粘贴并解析」。图片不出手机，识别由 iOS 本地完成。
+              </div>
+              <img src={img} alt="图纸" style={{ width: '100%', display: 'block', borderRadius: 8, background: '#fff' }} />
+            </div>
+          )}
 
           {view === 'mark' && img && (
             <div className="card">
