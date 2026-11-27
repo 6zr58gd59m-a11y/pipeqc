@@ -528,6 +528,40 @@ export default function Drawing({ toast }) {
               </div>
 
               <div className="card">
+                <div className="section-title" style={{ margin: '0 0 8px' }}>技术参数（由图上数字推算）</div>
+                {report.derived.perBlock.map(b => (
+                  <div key={b.block} style={{ padding: '7px 0', borderBottom: '0.5px solid var(--line)' }}>
+                    <div className="row between">
+                      <strong style={{ fontSize: 14 }}>{b.block} 段</strong>
+                      <span className="small muted">
+                        {b.length ? b.length + 'mm' : ''}{b.courses ? '　' + b.courses + '节' : ''}{b.rings ? '　' + b.rings + '环' : ''}{b.weight ? '　' + b.weight + 't' : ''}
+                      </span>
+                    </div>
+                    {b.unitWeight != null && (
+                      <div className="small" style={{ color: 'var(--muted)', marginTop: 2 }}>单位长度重量 {b.unitWeight} t/m</div>
+                    )}
+                  </div>
+                ))}
+                {report.derived.totalWeight > 0 && (
+                  <div className="small" style={{ marginTop: 8, color: 'var(--muted)' }}>
+                    合计 {report.derived.totalWeight}t{report.derived.totalLength ? '　总长 ' + report.derived.totalLength + 'mm' : ''}
+                  </div>
+                )}
+              </div>
+
+              {report.derived.findings && report.derived.findings.length > 0 && (
+                <div className="card">
+                  <div className="section-title" style={{ margin: '0 0 8px' }}>由数值推导的判断</div>
+                  {report.derived.findings.map((f, i) => (
+                    <div key={i} style={{ padding: '7px 0', borderBottom: i < report.derived.findings.length - 1 ? '0.5px solid var(--line)' : 'none' }}>
+                      <div className="small" style={{ fontWeight: 600, color: f.level === 'warn' ? 'var(--warn)' : 'var(--text)' }}>{f.title}</div>
+                      <div className="small" style={{ color: 'var(--muted)', lineHeight: 1.7, marginTop: 2 }}>{f.detail}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="card">
                 <div className="section-title" style={{ margin: '0 0 8px' }}>自动校验</div>
                 {report.checks.length === 0 && <div className="small muted">没有可校验的项目</div>}
                 {report.checks.map((c, i) => (
@@ -555,17 +589,29 @@ export default function Drawing({ toast }) {
                     <div className="section-title">{meta2.label}（{list.length}）</div>
                     {list.map(h => (
                       <div className="card" key={h.rule.id}>
-                        <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6 }}>{h.rule.title}</div>
-                        <div className="small muted" style={{ marginBottom: 8 }}>依据：{h.evidence.join('、')}</div>
-                        {h.rule.points.map((pt, i) => (
-                          <div className="small" key={i} style={{ lineHeight: 1.75, paddingLeft: 12, textIndent: -12 }}>· {pt}</div>
+                        <div style={{ fontWeight: 700, fontSize: 15.5, marginBottom: 4 }}>{h.rule.title}</div>
+                        <div className="small muted" style={{ marginBottom: 10 }}>依据：{h.evidence.join('、')}</div>
+                        {h.rule.what && (
+                          <div className="small" style={{ lineHeight: 1.8, marginBottom: 10 }}>{h.rule.what}</div>
+                        )}
+                        {[['controls', '制作 / 装配控制点', 'var(--text)'], ['inspections', '检验项目与方法', 'var(--ok)'], ['defects', '常见问题', 'var(--danger)'], ['standards', '标准 / 文件方向', 'var(--muted)']].map(([key, label, color]) => (
+                          h.rule[key] && h.rule[key].length > 0 && (
+                            <div key={key} style={{ marginBottom: 10 }}>
+                              <div className="small" style={{ fontWeight: 600, color: 'var(--muted)', marginBottom: 4 }}>{label}</div>
+                              {h.rule[key].map((x, i) => (
+                                <div key={i} className="small" style={{ lineHeight: 1.75, paddingLeft: 12, textIndent: -12, color }}>{key === 'defects' ? '！' : '·'} {x}</div>
+                              ))}
+                            </div>
+                          )
                         ))}
-                        {h.rule.risks && h.rule.risks.map((r, i) => (
-                          <div key={i} className="small" style={{ color: 'var(--danger)', lineHeight: 1.7, marginTop: 4 }}>⚠ {r}</div>
-                        ))}
-                        {h.rule.ask && h.rule.ask.map((q, i) => (
-                          <div key={i} className="small" style={{ color: 'var(--accent)', lineHeight: 1.7, marginTop: 4 }}>？ {q}</div>
-                        ))}
+                        {h.rule.ask && h.rule.ask.length > 0 && (
+                          <div style={{ marginTop: 4 }}>
+                            <div className="small" style={{ fontWeight: 600, color: 'var(--muted)', marginBottom: 4 }}>该问的问题</div>
+                            {h.rule.ask.map((q, i) => (
+                              <div key={i} className="small" style={{ color: 'var(--accent)', lineHeight: 1.75 }}>？ {q}</div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

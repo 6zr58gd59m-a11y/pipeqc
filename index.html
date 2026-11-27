@@ -2966,6 +2966,40 @@ const MARK_COLOR = '#E11D48';
               )
 
               , React.createElement('div', { className: "card",}
+                , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "技术参数（由图上数字推算）")
+                , report.derived.perBlock.map(b => (
+                  React.createElement('div', { key: b.block, style: { padding: '7px 0', borderBottom: '0.5px solid var(--line)' },}
+                    , React.createElement('div', { className: "row between" ,}
+                      , React.createElement('strong', { style: { fontSize: 14 },}, b.block, " 段" )
+                      , React.createElement('span', { className: "small muted" ,}
+                        , b.length ? b.length + 'mm' : '', b.courses ? '　' + b.courses + '节' : '', b.rings ? '　' + b.rings + '环' : '', b.weight ? '　' + b.weight + 't' : ''
+                      )
+                    )
+                    , b.unitWeight != null && (
+                      React.createElement('div', { className: "small", style: { color: 'var(--muted)', marginTop: 2 },}, "单位长度重量 " , b.unitWeight, " t/m" )
+                    )
+                  )
+                ))
+                , report.derived.totalWeight > 0 && (
+                  React.createElement('div', { className: "small", style: { marginTop: 8, color: 'var(--muted)' },}, "合计 "
+                     , report.derived.totalWeight, "t", report.derived.totalLength ? '　总长 ' + report.derived.totalLength + 'mm' : ''
+                  )
+                )
+              )
+
+              , report.derived.findings && report.derived.findings.length > 0 && (
+                React.createElement('div', { className: "card",}
+                  , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "由数值推导的判断")
+                  , report.derived.findings.map((f, i) => (
+                    React.createElement('div', { key: i, style: { padding: '7px 0', borderBottom: i < report.derived.findings.length - 1 ? '0.5px solid var(--line)' : 'none' },}
+                      , React.createElement('div', { className: "small", style: { fontWeight: 600, color: f.level === 'warn' ? 'var(--warn)' : 'var(--text)' },}, f.title)
+                      , React.createElement('div', { className: "small", style: { color: 'var(--muted)', lineHeight: 1.7, marginTop: 2 },}, f.detail)
+                    )
+                  ))
+                )
+              )
+
+              , React.createElement('div', { className: "card",}
                 , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "自动校验")
                 , report.checks.length === 0 && React.createElement('div', { className: "small muted" ,}, "没有可校验的项目")
                 , report.checks.map((c, i) => (
@@ -2993,17 +3027,29 @@ const MARK_COLOR = '#E11D48';
                     , React.createElement('div', { className: "section-title",}, meta2.label, "（", list.length, "）")
                     , list.map(h => (
                       React.createElement('div', { className: "card", key: h.rule.id,}
-                        , React.createElement('div', { style: { fontWeight: 700, fontSize: 15, marginBottom: 6 },}, h.rule.title)
-                        , React.createElement('div', { className: "small muted" , style: { marginBottom: 8 },}, "依据：", h.evidence.join('、'))
-                        , h.rule.points.map((pt, i) => (
-                          React.createElement('div', { className: "small", key: i, style: { lineHeight: 1.75, paddingLeft: 12, textIndent: -12 },}, "· " , pt)
+                        , React.createElement('div', { style: { fontWeight: 700, fontSize: 15.5, marginBottom: 4 },}, h.rule.title)
+                        , React.createElement('div', { className: "small muted" , style: { marginBottom: 10 },}, "依据：", h.evidence.join('、'))
+                        , h.rule.what && (
+                          React.createElement('div', { className: "small", style: { lineHeight: 1.8, marginBottom: 10 },}, h.rule.what)
+                        )
+                        , [['controls', '制作 / 装配控制点', 'var(--text)'], ['inspections', '检验项目与方法', 'var(--ok)'], ['defects', '常见问题', 'var(--danger)'], ['standards', '标准 / 文件方向', 'var(--muted)']].map(([key, label, color]) => (
+                          h.rule[key] && h.rule[key].length > 0 && (
+                            React.createElement('div', { key: key, style: { marginBottom: 10 },}
+                              , React.createElement('div', { className: "small", style: { fontWeight: 600, color: 'var(--muted)', marginBottom: 4 },}, label)
+                              , h.rule[key].map((x, i) => (
+                                React.createElement('div', { key: i, className: "small", style: { lineHeight: 1.75, paddingLeft: 12, textIndent: -12, color },}, key === 'defects' ? '！' : '·', " " , x)
+                              ))
+                            )
+                          )
                         ))
-                        , h.rule.risks && h.rule.risks.map((r, i) => (
-                          React.createElement('div', { key: i, className: "small", style: { color: 'var(--danger)', lineHeight: 1.7, marginTop: 4 },}, "⚠ " , r)
-                        ))
-                        , h.rule.ask && h.rule.ask.map((q, i) => (
-                          React.createElement('div', { key: i, className: "small", style: { color: 'var(--accent)', lineHeight: 1.7, marginTop: 4 },}, "？ " , q)
-                        ))
+                        , h.rule.ask && h.rule.ask.length > 0 && (
+                          React.createElement('div', { style: { marginTop: 4 },}
+                            , React.createElement('div', { className: "small", style: { fontWeight: 600, color: 'var(--muted)', marginBottom: 4 },}, "该问的问题")
+                            , h.rule.ask.map((q, i) => (
+                              React.createElement('div', { key: i, className: "small", style: { color: 'var(--accent)', lineHeight: 1.75 },}, "？ " , q)
+                            ))
+                          )
+                        )
                       )
                     ))
                   )
@@ -3434,6 +3480,7 @@ function hasWord(text, words) {
 __mods["lib/report.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 解析引擎 v2：基于坐标做关联 + 一致性校验，而不只是贴标签
 var _knowledgejs = require('../data/knowledge.js');
 var _dwgparsejs = require('./dwgparse.js');
+var _derivejs = require('./derive.js');
 
 function uniq(a) { return Array.from(new Set(a)); }
 
@@ -3668,8 +3715,11 @@ function nearest(o, pool) {
     return oa - ob;
   });
 
+  const derived = _derivejs.deriveAll.call(void 0, blockList, ringList);
+
   return {
     guide: _knowledgejs.matchDrawingType.call(void 0, items),
+    derived,
     blocks: blockList,
     rings: ringList,
     checks,
@@ -3723,6 +3773,27 @@ function nearest(o, pool) {
   }
   L.push('');
 
+  if (report.derived) {
+    const d = report.derived;
+    L.push('【技术参数（由图上数字推算）】');
+    for (const b of d.perBlock) {
+      const bits = [];
+      if (b.length) bits.push('长 ' + b.length + 'mm');
+      if (b.courses) bits.push(b.courses + ' 节');
+      if (b.rings) bits.push(b.rings + ' 环');
+      if (b.weight) bits.push('重 ' + b.weight + 't');
+      if (b.unitWeight) bits.push('单位重 ' + b.unitWeight + 't/m');
+      if (bits.length) L.push('  · ' + b.block + ' 段：' + bits.join('　'));
+    }
+    if (d.totalWeight) L.push('  · 三段合计重量 ' + d.totalWeight + 't' + (d.totalLength ? '，合计长度 ' + d.totalLength + 'mm' : ''));
+    L.push('');
+    if (d.findings && d.findings.length) {
+      L.push('【由数值推导的判断】');
+      d.findings.forEach(f => L.push((f.level === 'warn' ? '! ' : '· ') + f.title + '：' + f.detail));
+      L.push('');
+    }
+  }
+
   L.push('【自动校验】');
   for (const c of report.checks) {
     const mark = c.level === 'ok' ? '✓' : c.level === 'warn' ? '!' : '·';
@@ -3736,10 +3807,14 @@ function nearest(o, pool) {
     if (!list.length) continue;
     L.push(title);
     list.forEach((h, i) => {
-      L.push((i + 1) + '. ' + h.rule.title + '（依据：' + h.evidence.join('、') + '）');
-      h.rule.points.forEach(p => L.push('   · ' + p));
-      if (h.rule.risks) h.rule.risks.forEach(r => L.push('   ⚠ ' + r));
-      if (h.rule.ask) h.rule.ask.forEach(q => L.push('   ? ' + q));
+      const r = h.rule;
+      L.push((i + 1) + '. ' + r.title + '（依据：' + h.evidence.join('、') + '）');
+      if (r.what) L.push('   【是什么】' + r.what);
+      if (r.controls) { L.push('   【制作/装配控制点】'); r.controls.forEach(x => L.push('     - ' + x)); }
+      if (r.inspections) { L.push('   【检验项目与方法】'); r.inspections.forEach(x => L.push('     - ' + x)); }
+      if (r.defects) { L.push('   【常见问题】'); r.defects.forEach(x => L.push('     ! ' + x)); }
+      if (r.standards) { L.push('   【标准/文件方向】'); r.standards.forEach(x => L.push('     * ' + x)); }
+      if (r.ask) { L.push('   【该问的问题】'); r.ask.forEach(q => L.push('     ? ' + q)); }
     });
     L.push('');
   }
@@ -3763,14 +3838,14 @@ function nearest(o, pool) {
   return L.join('\n');
 } exports.buildReportText = buildReportText;
 
-}, map: {"../data/knowledge.js":"data/knowledge.js","./dwgparse.js":"lib/dwgparse.js"} };
-__mods["data/knowledge.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 质检知识库：图纸特征词 → 重点 / 注意事项 / 待确认 / 检验建议
-// 说明：这是基于规则的提示清单，不是标准答案，最终以图纸、规格书和 ITP 为准。
+}, map: {"../data/knowledge.js":"data/knowledge.js","./dwgparse.js":"lib/dwgparse.js","./derive.js":"lib/derive.js"} };
+__mods["data/knowledge.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 质检知识库 v2：每个结构 = 一套完整知识（是什么 / 控制点 / 检验 / 常见问题 / 标准方向 / 该问什么）
+// 说明：标准只给"方向"不给条文号——具体条款以项目规格书和现行标准为准，避免给你错误的判据。
 
  const LEVELS = {
-  key: { label: '重点', order: 0 },
-  warn: { label: '注意', order: 1 },
-  info: { label: '了解', order: 2 }
+  key: { label: '重点', order: 0, color: 'var(--danger)' },
+  warn: { label: '注意', order: 1, color: 'var(--warn)' },
+  info: { label: '了解', order: 2, color: 'var(--muted)' }
 }; exports.LEVELS = LEVELS;
 
  const RULES = [
@@ -3779,210 +3854,474 @@ __mods["data/knowledge.js"] = { fn: function(module, exports, require){ var Reac
     level: 'key',
     match: [/固定支撑环/i, /FIXED\s*SUPPORT\s*RING/i],
     title: '固定支撑环',
-    points: [
-      '固定端是整个内罐的定位基准，装配前必须复核它与外壳的相对位置和同轴度',
-      '支撑环与内罐贴合面的间隙、垫板材质与厚度逐项对照图纸',
-      '此处多为低温钢/不锈钢异种钢或同种钢焊接，按 WPS 控制预热、层间温度和焊材匹配',
-      '焊缝通常要求较高比例的表面检测（PT/MT）甚至 RT，按 ITP 确认比例与验收级别'
+    what: '内罐与外壳之间的固定支承点，承担内罐全部重量并锁定轴向位置，是整个内罐的定位基准。',
+    controls: [
+      '安装前必须复核它与外壳的同心度/同轴度，这是后续所有装配的基准',
+      '支撑面与内罐贴合间隙、垫板材质与厚度逐项对照图纸',
+      '环体本身的圆度、平面度先验，再谈装配',
+      '焊接顺序要控制变形，避免焊后支撑面翘曲',
+      '不锈钢/低温钢部位注意焊材匹配与层间温度'
     ],
-    risks: ['同轴度超差导致内罐吊装就位困难', '焊接变形造成支撑面不贴合、局部应力集中'],
-    ask: ['固定环相对外壳的同轴度允许偏差是多少？', '该处焊缝的 NDT 比例和验收标准按哪份文件？']
+    inspections: [
+      '环体几何：圆度、平面度、与外壳同轴度（用激光/拉线+千分尺测量）',
+      '贴合检查：塞尺测间隙，记录超差点',
+      '焊缝：外观 VT 100%，表面 PT/MT（不锈钢用 PT），内部按 ITP 的 RT/UT 比例',
+      '材质：PMI 抽查，确认与图纸牌号一致'
+    ],
+    defects: [
+      '同轴度超差 → 内罐吊装就位困难甚至装不进',
+      '焊后支撑面翘曲 → 局部点接触，应力集中',
+      '垫板材质用错 → 低温工况脆断风险'
+    ],
+    standards: ['设计图与强度计算书', 'ASME VIII / EN 13445 / GB 150 中支承结构相关章节', '船级社规范中液罐支撑要求'],
+    risks: ['同轴度超差导致内罐无法就位', '焊接变形使支撑面不贴合'],
+    ask: ['固定环相对外壳的同轴度允许偏差是多少？', '此处焊缝的 NDT 比例与验收级别按哪份文件？', '垫板材质与厚度有无变更单？']
   },
   {
     id: 'sliding-support-ring',
     level: 'key',
     match: [/滑动支撑环/i, /SLIDING\s*SUPPORT\s*RING/i],
     title: '滑动支撑环',
-    points: [
-      '滑动端承担内罐冷缩时的位移，安装方向、滑动面材质和预置位移量必须与图纸一致',
-      '滑动面不得有焊点、飞溅、划伤，滑动副间隙按图控制',
-      '确认滑动面润滑/减摩材料（如 PTFE 板）的牌号与固定方式',
-      '与固定端配合校验：两端相对位置决定内罐整体的收缩补偿量'
+    what: '内罐的滑动支承点，允许内罐在冷却收缩时沿轴向自由位移；与固定端配合，决定整台罐的热胀冷缩补偿能力。',
+    controls: [
+      '安装方向、滑动面朝向必须与图纸一致（装反=滑动失效）',
+      '滑动面严禁焊接、打磨划伤、飞溅粘附',
+      '减摩材料（PTFE 板/不锈钢板）牌号、厚度、固定方式按图',
+      '滑动副间隙与预置位移量按设计值，冷态预留方向朝固定端',
+      '固定端与滑动端的相对位置决定收缩行程，两端必须一起校核'
     ],
-    risks: ['滑动面被焊死或卡死，冷却收缩时拉裂支撑或内罐', '预置位移装反，投用后内罐位移受限'],
-    ask: ['滑动端的预置位移量是多少、方向如何确定？', '滑动面材料牌号及表面处理要求？']
+    inspections: [
+      '滑动面粗糙度与平面度',
+      '滑动间隙实测（塞尺/百分表）',
+      '预置位移量复测并记录',
+      '减摩材料材质证明与安装牢固性检查'
+    ],
+    defects: [
+      '滑动面被焊死/卡死 → 冷却收缩时拉裂支撑或罐体',
+      '预置位移装反 → 投用后位移超限',
+      '减摩板脱落 → 摩擦阻力骤增'
+    ],
+    standards: ['设计图与热应力计算书', '船级社规范中的滑动支承要求', '制造工艺文件（滑动面保护条款）'],
+    risks: ['滑动面失效导致结构拉裂', '预置位移方向错误'],
+    ask: ['预置位移量与方向如何确定？', '滑动面材料牌号与摩擦系数要求？', '施工期间滑动面如何保护（临时固定/防焊渣）？']
   },
   {
     id: 'vacuum-ring',
     level: 'key',
-    match: [/真空环/i, /VACUUM\s*RING/i, /VR\s*[-–]\s*\d/i],
+    match: [/真空环/i, /VACUUM\s*RING/i, /VR\s*[-–—]\s*\d/i],
     title: '真空环 / 真空夹层',
-    points: [
-      '真空环是真空夹层的分隔与加强件，其位置决定夹层抽真空的分区',
-      '环与内外罐的连接焊缝属密封焊缝，按密封焊要求控制，焊后需做气密/氦检漏',
-      '清点图上环号与数量（如 VR-1…VR-6），逐一对应所在筒节，避免漏装或错位',
-      '注意真空环上的开孔、过管、穿线位置是否与其它专业图一致'
+    what: '把双壁之间的真空夹层分隔成若干个区并起加强作用；其位置决定抽真空分区、绝热块分界与检漏单元的划分。',
+    controls: [
+      '清点环号与数量，逐一对应所在筒节，避免漏装/错位',
+      '环与内外壁的连接属密封焊缝，按密封焊工艺施焊（薄板、易烧穿）',
+      '环上开孔、过管、穿线位置与其它专业图核对',
+      '夹层内部清洁度、露点在封口前必须确认'
     ],
-    risks: ['密封焊缝泄漏导致真空度达不到，投用后无法维持绝热', '环号与筒节对应错误造成返工'],
-    ask: ['真空环的密封焊缝检验方法和合格判据？', '抽真空分几个区、每区的检漏方式？']
+    inspections: [
+      '密封焊缝：外观 100%，PT/MT 按 ITP，必要时氦质谱检漏',
+      '环位置尺寸：与筒节接缝的间距按图复核',
+      '夹层清洁度与露点记录',
+      '分区抽真空后真空度保持试验（压升法）'
+    ],
+    defects: [
+      '密封焊缝微漏 → 真空度达不到，绝热失效，投用后无法维持',
+      '环位置偏移 → 绝热块装不进去',
+      '夹层残留湿气/杂物 → 抽真空时间长或长期放气'
+    ],
+    standards: ['设计图与真空系统说明', '密封焊 WPS', '船级社/业主对真空保持的要求'],
+    risks: ['密封焊泄漏导致真空失效', '环号与筒节对应错误造成返工'],
+    ask: ['密封焊缝的检漏方法与合格判据（氦检/压升）？', '抽真空分几个区、每区独立检漏吗？', '夹层封口前的清洁度与露点要求？']
   },
   {
     id: 'course-shell',
     level: 'warn',
     match: [/筒节/i, /壳体/i, /SHELL\s*COURSE/i],
     title: '筒节 / 壳体分段',
-    points: [
-      '每节筒节的周长、圆度、棱角度是组对前必检项',
-      '分段纵缝与环缝的错开量、相邻筒节纵缝错位角按图纸/工艺执行',
-      '筒节周长超差会累积到合拢口，越到后期越难调，建议每节复测并记录',
-      '板材炉批号、材质证明与筒节编号建立对应关系，便于追溯'
+    what: '罐体的基本制作单元，由钢板卷制拼焊而成；多个筒节组焊成一个总段。',
+    controls: [
+      '每节周长、圆度、棱角度在组对前必检，越到后期越难调',
+      '相邻筒节纵缝错开角度按工艺执行，避免十字缝',
+      '坡口制备与清洁（油污、锈、水汽必须清除）',
+      '板材轧制方向、炉批号与筒节编号建立对应关系'
     ],
-    risks: ['周长累积偏差导致合拢口错边超差', '圆度不足影响内罐装配与真空环贴合'],
-    ask: ['筒节周长与圆度的允许偏差按哪个标准？', '纵缝布置是否有错开角度要求？']
+    inspections: [
+      '周长（钢盘尺+拉力计，每节至少 3 处）、圆度（样板/激光）',
+      '棱角度（样板检查，环缝错变量）',
+      '纵缝外观与 NDT 按 ITP',
+      '材质追溯：MTC 与炉批号、筒节编号对应'
+    ],
+    defects: [
+      '周长累积偏差 → 合拢口错边超差',
+      '圆度不足 → 内罐装配困难、真空环贴合不良',
+      '纵缝十字交叉 → 焊接应力集中'
+    ],
+    standards: ['ASME VIII / EN 13445 / GB 150 圆度与错边条款', '项目焊接工艺规程', '板材标准（EN 10028 / ASTM）'],
+    risks: ['周长累积偏差导致合拢口无法对接', '圆度不足影响内罐装配'],
+    ask: ['筒节周长与圆度的允许偏差按哪个标准？', '纵缝错开角度有无强制要求？', '每节周长是否要求逐节记录？']
   },
   {
     id: 'head',
     level: 'warn',
-    match: [/封头/i, /HEAD\b/i, /半球/i, /椭圆/i],
+    match: [/封头/i, /\bHEAD\b/i, /半球/i, /椭圆/i],
     title: '封头',
-    points: [
-      '封头成型后的椭圆度、直径偏差、直边高度、褶皱与减薄率是验收关键',
-      '封头与筒节环缝组对时的错边量、棱角度要控制在标准内',
-      '注意封头上的开孔、接管、人孔补强圈方向与位置',
-      '冷成型封头必要时安排成型后热处理，按工艺确认'
+    what: '罐体两端的端盖，承受内压与外部载荷；双壁结构下内罐封头与外壳封头形成端部真空腔。',
+    controls: [
+      '成型后椭圆度、直径、直边高度、褶皱、减薄率是验收关键',
+      '与筒节组对的错边量、棱角度控制',
+      '封头上开孔、接管、人孔补强圈的方向与位置',
+      '冷成型封头按要求安排成型后热处理（消除加工硬化）'
     ],
-    risks: ['成型减薄超差导致强度不足', '封头与筒节错边超差引发应力集中'],
-    ask: ['封头成型减薄率限值和测点布置？', '封头直边高度与周长偏差要求？']
+    inspections: [
+      '成型尺寸：直径、椭圆度、直边高度、总高',
+      '减薄率测厚（顶点、过渡区、直边）',
+      '表面：目视+PT 检查褶皱、裂纹',
+      '环缝 NDT 按 ITP'
+    ],
+    defects: [
+      '成型减薄超差 → 强度不足',
+      '褶皱/微裂纹未发现 → 投用后开裂',
+      '与筒节错边超差 → 应力集中'
+    ],
+    standards: ['封头标准（GB/T 25198 / ASME 相应条款）', '成型工艺与热处理工艺', '设计图'],
+    risks: ['减薄超差导致强度不足', '错边超差引发应力集中'],
+    ask: ['封头减薄率限值与测点布置？', '成型后是否要求热处理及其工艺？', '直边高度与周长偏差要求？']
   },
   {
     id: 'erection-joint',
     level: 'key',
     match: [/合拢/i, /现场焊/i, /环缝/i, /FIELD\s*WELD/i],
     title: '合拢口 / 现场焊口',
-    points: [
-      '合拢口是分段制作的最终尺寸控制点，合拢前必须完成分段整体测量与余量修切计算',
-      '现场焊口的焊接、检测、返修都要单独建台账，与厂内焊口区分统计',
-      '错边、坡口间隙、坡口角度逐口记录，超差必须先处理再焊',
-      '合拢口往往无法整体热处理，需按工艺评估是否采用局部热处理或免除条件'
+    what: '分段制作完成后在总组阶段对接的焊缝，是整台设备最终尺寸的控制点，也是质量风险最集中的位置。',
+    controls: [
+      '合拢前完成分段整体测量，按实测计算余量修切量',
+      '错边、坡口间隙、坡口角度逐口记录，超差先处理再焊',
+      '现场焊接环境（风、雨、湿度、温度）控制与预热',
+      '合拢口往往无法整体热处理，需评估局部热处理或免除条件'
     ],
-    risks: ['合拢口错边超差无法通过打磨解决，只能割开重做', '现场焊口返修率偏高，影响交验节点'],
-    ask: ['合拢口余量留多少、修切方案谁确认？', '现场焊口的 NDT 比例与验收级别？']
+    inspections: [
+      '组对检查：错边、间隙、坡口角度、同心度（合拢前必检）',
+      '焊接过程：预热温度、层间温度、焊接参数记录',
+      '焊后：VT 100%，NDT 按 ITP（通常提高比例）',
+      '最终尺寸：总长、直线度、接口坐标'
+    ],
+    defects: [
+      '错边超差无法打磨解决 → 割开重做',
+      '现场环境失控 → 气孔、未熔合集中出现',
+      '合拢后累积误差 → 与设备接口对不上'
+    ],
+    standards: ['总组工艺文件', '现场焊接 WPS 与预热要求', 'ITP 中合拢口检验条款'],
+    risks: ['合拢口错边超差只能返工', '现场焊口返修率偏高影响交验'],
+    ask: ['合拢口余量留多少、修切方案谁确认？', '现场焊口 NDT 比例与验收级别？', '合拢后是否要求整体热处理？']
   },
   {
     id: 'cg-lifting',
     level: 'key',
     match: [/重心/i, /C\.?G\.?/i, /LIFTING/i, /吊装/i, /吊耳/i],
     title: '重心与吊装',
-    points: [
-      '图上标注的每段重心是吊装方案、吊耳布置和翻身计算的依据，实际重量须与表列一致',
-      '分段完成后建议实测重心（或复核计算），与图纸值偏差较大时重新评估吊装',
-      '吊耳位置、形式、焊接与检测要求单独确认，吊耳焊缝通常要求 PT/MT',
-      '翻身/翻转作业另行编制方案，注意支撑点与临时加固'
+    what: '图上标注的各段重心用于确定吊点、吊耳布置、索具受力与翻身方案；重心偏差直接影响吊装安全。',
+    controls: [
+      '吊耳位置、形式、材质与焊接工艺单独确认',
+      '吊耳焊缝通常要求 100% PT/MT，重要部位要求 UT',
+      '翻身、翻转作业单独编方案，注意临时加固与支点',
+      '实际重量与重心宜实测复核，与图纸值偏差大时重新评估'
     ],
-    risks: ['实际重心与图纸不符造成吊装失稳', '吊耳焊缝未检或位置错误'],
-    ask: ['各分段实际称重与图纸重量的允许偏差？', '吊耳焊缝的检测要求？']
+    inspections: [
+      '吊耳焊缝外观+PT/MT，必要时 UT',
+      '吊耳孔径、板厚、与母材贴合间隙',
+      '分段称重记录与重心复核计算',
+      '吊装前联合检查（吊索具、卸扣、指挥信号）'
+    ],
+    defects: [
+      '实际重心与图纸不符 → 吊装失稳、索具偏载',
+      '吊耳焊缝未检或坡口未熔透 → 起吊时撕裂',
+      '吊耳位置挡住后续工序 → 割除后母材损伤'
+    ],
+    standards: ['吊装方案与吊耳计算书', '船级社/业主吊装安全规定', '焊接工艺与 NDT 要求'],
+    risks: ['实际重心偏离造成吊装失稳', '吊耳焊缝缺陷导致起吊事故'],
+    ask: ['各段实际称重与图纸重量的允许偏差？', '吊耳焊缝检测要求与验收级别？', '翻身方案是否需要业主/船检批准？']
   },
   {
     id: 'hydro-test',
     level: 'key',
     match: [/水压/i, /HYDRO/i, /气密/i, /LEAK\s*TEST/i, /沉降/i, /SETTLEMENT/i],
     title: '水压 / 气密 / 沉降试验',
-    points: [
-      '水压试验按图纸规定压力分级升压，每级稳压后检查，不得一次升到试验压力',
-      '沉降试验通常分 1/3、2/3、满水三级加水，每级测量罐体沉降；一旦发现沉降立即停止加水并降水（图上技术要求即此意）',
-      '试验用水氯离子含量、水温、水质要求按规格书控制（不锈钢设备尤其注意）',
-      '试验前确认所有密封焊、支撑、临时盲板与加固到位，试验后按需排水、干燥'
+    what: '验证罐体强度与密封性的最终试验，也是交验的关键节点；沉降试验验证基础与支撑在充水过程中的稳定性。',
+    controls: [
+      '按图纸规定压力分级升压，每级稳压后检查，禁止一次升到试验压力',
+      '沉降试验分 1/3、2/3、满水三级加水，每级测沉降；发现沉降立即停止加水并降水',
+      '试验用水氯离子含量、水温、水质按规格书（不锈钢尤其严格）',
+      '试验前确认密封焊、支撑、临时盲板、加固全部到位'
     ],
-    risks: ['沉降未及时处理导致基础或罐体变形', '不锈钢氯离子超标引起点蚀'],
-    ask: ['试验压力、保压时间、合格判据按哪份文件？', '试验用水水质（氯离子）限值？', '沉降观测点布置与允许值？']
+    inspections: [
+      '压力表精度与校准有效期（通常两块表）',
+      '每级压力下的稳压时间与检查记录',
+      '沉降观测点读数（与初始值对比）',
+      '试验后排水、干燥、内部检查与记录'
+    ],
+    defects: [
+      '升压过快 → 局部超压或漏点被掩盖',
+      '不锈钢氯离子超标 → 点蚀',
+      '沉降未及时处理 → 基础或罐体变形'
+    ],
+    standards: ['设计图与强度计算书规定的试验压力', 'ASME VIII / EN 13445 压力试验条款', '项目试验方案与水质要求'],
+    risks: ['沉降未及时处理导致变形', '试验用水氯离子超标引起点蚀'],
+    ask: ['试验压力、保压时间与合格判据？', '试验用水氯离子限值与水温？', '沉降观测点布置与允许沉降值？']
+  },
+  {
+    id: 'vacuum-leak',
+    level: 'key',
+    match: [/真空度/i, /氦检/i, /HELIUM/i, /抽真空/i, /LEAK\s*RATE/i],
+    title: '真空度 / 检漏',
+    what: '双壁真空绝热结构的关键性能指标，直接决定绝热效果与蒸发率；检漏是发现密封焊缺陷的唯一手段。',
+    controls: [
+      '分区检漏，逐区记录，避免"一漏全拆"',
+      '氦检前夹层必须充分干燥、除气',
+      '压升法测漏率时环境温度稳定，记录起始与终止条件',
+      '发现漏点后先定位再补焊，补焊后重新检漏'
+    ],
+    inspections: [
+      '氦质谱检漏（示踪气体浓度、检漏仪灵敏度）',
+      '真空度保持（压升法/静态升压）记录',
+      '漏点定位记录与返修记录',
+      '最终真空度与承诺值对比'
+    ],
+    defects: [
+      '密封焊针孔 → 漏率超标',
+      '夹层放气（湿气、油污） → 真空度长期不达标',
+      '检漏灵敏度不足 → 微漏漏检'
+    ],
+    standards: ['真空系统技术条件', '氦检漏工艺文件', '业主/船级社真空性能要求'],
+    risks: ['漏率超标导致整台罐返工', '微漏漏检投用后绝热失效'],
+    ask: ['允许漏率判据是多少？', '检漏方法与设备灵敏度要求？', '补焊后如何复检？']
   },
   {
     id: 'ndt',
     level: 'warn',
-    match: [/RT\b/i, /UT\b/i, /PT\b/i, /MT\b/i, /无损/i, /NDT/i, /射线/i, /渗透/i, /磁粉/i],
+    match: [/\bRT\b/i, /\bUT\b/i, /\bPT\b/i, /\bMT\b/i, /无损/i, /NDT/i, /射线/i, /渗透/i, /磁粉/i],
     title: '无损检测',
-    points: [
-      '按 ITP 确认每条焊缝的检测方法、比例和验收级别，注意"抽检"与"全检"的区别',
-      '检测时机：碳钢一般焊后 24h、合金钢/低温钢按工艺要求延时，避免延迟裂纹漏检',
-      '返修部位必须按原比例加倍复检',
+    what: '用不破坏产品的方式发现内部与表面缺陷，是焊接质量的最终证据。',
+    controls: [
+      '按 ITP 确认每条焊缝的方法、比例、验收级别，"抽检"与"全检"要分清',
+      '检测时机：碳钢一般焊后 24h，合金钢/低温钢按工艺延时（防延迟裂纹）',
+      '返修部位按原比例加倍复检',
       '底片、报告、评定人员资质一并归档'
     ],
-    risks: ['检测时机过早漏检延迟裂纹', '返修后未复检即转序'],
-    ask: ['各焊缝的检测比例、级别与执行标准？', '延时检测的时间要求？']
+    inspections: [
+      '检测比例与部位是否覆盖关键焊缝',
+      '胶片质量（灵敏度、黑度、像质计）',
+      '评片记录与缺陷定位、返修后复检记录',
+      '人员资质证书有效性'
+    ],
+    defects: [
+      '检测时机过早 → 延迟裂纹漏检',
+      '比例不足 → 交验被拒',
+      '返修未复检即转序'
+    ],
+    standards: ['ASME V / NB/T 47013 等 NDT 方法标准', 'ITP 规定的比例与验收级别', '评片人员资质要求'],
+    risks: ['延迟裂纹漏检', '返回修后未复检'],
+    ask: ['各焊缝检测比例与验收级别？', '延时检测时间要求？', '第三方见证比例？']
+  },
+  {
+    id: 'welding',
+    level: 'warn',
+    match: [/WPS/i, /PQR/i, /焊工/i, /WELDER/i, /焊接工艺/i, /焊材/i],
+    title: '焊接工艺与焊工资格',
+    what: '焊接质量的两条腿：工艺是否经过评定、人是否有资格；缺一条焊缝就不成立。',
+    controls: [
+      '每条焊缝对应的 WPS 必须已评定并经业主/船检批准',
+      '焊工资格项目（位置、方法、材质、厚度）必须覆盖实际焊接内容，注意有效期',
+      '预热、层间温度、电流电压按 WPS 执行并记录',
+      '焊材领用、烘干、保温筒、回收建立台账'
+    ],
+    inspections: [
+      'WPS/PQR 批准状态与版本',
+      '焊工名册、资格证项目与实际焊缝对照',
+      '焊接记录（参数、层间温度、天气）',
+      '焊材烘干记录与领用台账'
+    ],
+    defects: [
+      '用未覆盖的焊工施焊 → 交验被判无效',
+      '预热/层间温度失控 → 裂纹',
+      '焊材受潮 → 气孔、氢致裂纹'
+    ],
+    standards: ['ASME IX / EN ISO 15614 等工艺评定标准', '焊工资格标准（ASME IX / EN ISO 9606）', '项目焊接工艺文件'],
+    risks: ['焊工资格不覆盖导致焊缝无效', '预热失控引起裂纹'],
+    ask: ['本项目 WPS 批准清单与焊工名册？', '哪些焊缝要求第三方见证？', '焊材复验要求？']
   },
   {
     id: 'material',
     level: 'warn',
     match: [/A\d{3}/i, /TP\s?3\d{2}/i, /低温钢/i, /不锈钢/i, /材质/i, /MATERIAL/i, /炉批/i],
     title: '材料与追溯',
-    points: [
-      '核对材质证明（MTC）与图纸要求牌号、规格、热处理状态一致，炉批号与实物对应',
-      '低温工况材料注意冲击试验温度与冲击功要求',
-      '不锈钢与碳钢分开存放、分开打磨工具，防止铁污染',
-      '焊材（焊条/焊丝/保护气）牌号与 WPS 一致，焊材复验按需执行'
+    what: '低温罐的材料是安全底线：牌号、热处理状态、冲击韧性任何一项错都不行。',
+    controls: [
+      '核对 MTC 与图纸要求的牌号、规格、热处理状态一致',
+      '炉批号与实物标记对应，实现可追溯',
+      '低温工况关注冲击试验温度与冲击功',
+      '不锈钢与碳钢分开存放、分开打磨工具，防铁污染'
     ],
-    risks: ['混料或用错焊材，投用后低温脆断', '铁污染导致不锈钢点蚀'],
-    ask: ['材料复验项目和比例？', '低温冲击试验温度与合格值？']
+    inspections: [
+      'MTC 审核（炉批号、化学成分、力学性能、冲击）',
+      'PMI 抽查（尤其不锈钢与合金钢）',
+      '实物标记移植与追溯记录',
+      '材料复验（按规格书比例）'
+    ],
+    defects: [
+      '混料/用错牌号 → 低温脆断',
+      '铁污染 → 不锈钢点蚀',
+      '标记丢失 → 追溯断裂'
+    ],
+    standards: ['材料标准（EN 10028 / ASTM / GB 3531 等）', '项目材料规格书', 'PMI 与复验要求'],
+    risks: ['混料导致低温性能不达标', '铁污染引起点蚀'],
+    ask: ['材料复验项目与比例？', '低温冲击试验温度与合格值？', 'PMI 抽查比例？']
   },
   {
-    id: 'wps-welder',
+    id: 'nozzle-manhole',
     level: 'warn',
-    match: [/WPS/i, /PQR/i, /焊工/i, /WELDER/i, /焊接工艺/i],
-    title: '焊接工艺与焊工资格',
-    points: [
-      '每条焊缝对应的 WPS 必须已评定（PQR）并经业主/船检批准',
-      '焊工资格证的项目（位置、方法、材质、厚度）要覆盖实际焊接内容，注意有效期',
-      '实际焊接参数（电流、电压、预热、层间温度）按 WPS 执行并记录',
-      '焊材领用、烘干、回收建立台账'
+    match: [/人孔/i, /接管/i, /NOZZLE/i, /MANHOLE/i, /法兰/i, /FLANGE/i],
+    title: '人孔 / 接管 / 法兰',
+    what: '罐体上的开口与连接件，既是工艺接口也是应力集中区，还是检漏与内检的通道。',
+    controls: [
+      '开孔位置、方向、标高按图，避开焊缝（或按图允许交叉）',
+      '补强圈/补强板与母材贴合、通气孔设置',
+      '法兰面型式（RF/FF/RTJ）、压力等级、螺栓孔跨中要求',
+      '人孔密封面保护，施工期间加盲板'
     ],
-    risks: ['用未覆盖的焊工资格施焊，交验时被判无效', '预热/层间温度失控导致裂纹'],
-    ask: ['本项目 WPS 批准清单与焊工名册？', '焊工资格证到期时间？']
-  },
-  {
-    id: 'dimension',
-    level: 'info',
-    match: [/DN\s?\d/i, /SCH\s?\d/i, /\d{3,5}\s*(mm)?$/i, /公差/i, /TOLERANCE/i],
-    title: '尺寸与公差',
-    points: [
-      '图纸尺寸链中的累积尺寸是分段制作的关键控制值，建议按"分段—总段—合拢"三级复测',
-      '注意图纸标注的单位（mm）与比例，避免按比例尺换算产生误差',
-      '关键尺寸（支撑环间距、环位置、接口坐标）单独列检验表'
+    inspections: [
+      '开孔位置与尺寸、法兰面平行度与垂直度',
+      '角焊缝 PT/MT，必要时 UT',
+      '法兰面粗糙度与保护状态',
+      '螺栓、垫片牌号与规格核对'
     ],
-    risks: ['尺寸链累积偏差到最后无法调整'],
-    ask: ['关键尺寸的允许偏差表？']
-  },
-  {
-    id: 'title-block',
-    level: 'info',
-    match: [/图号/i, /DWG/i, /REV/i, /版本/i, /工程号/i],
-    title: '图纸版本管理',
-    points: [
-      '确认手上是施工版（AFC/IFC）且为最新版次，避免用旧版施工',
-      '版次变更处（云线/三角标记）逐条对照变更内容',
-      '图纸与变更单、技术澄清（TQ）一并归档，交验时需对应'
+    defects: [
+      '法兰面划伤 → 泄漏',
+      '开孔位置偏差 → 内部件干涉',
+      '补强圈未通气 → 检漏困难'
     ],
-    risks: ['按过期版次施工造成返工'],
-    ask: ['当前版次是否已批准施工？变更内容有哪些？']
+    standards: ['法兰标准（ASME B16.5 / EN 1092）', '开孔补强条款', '项目管口表'],
+    risks: ['法兰面损伤导致泄漏', '开孔偏差造成干涉'],
+    ask: ['法兰面型式与等级是否与管口表一致？', '开孔与焊缝的最小距离要求？', '补强圈通气孔要求？']
   },
   {
     id: 'insulation',
     level: 'info',
-    match: [/保温/i, /绝热/i, /INSULATION/i, /涂装/i, /PAINT/i, /DFT/i],
+    match: [/绝热/i, /保温/i, /INSULATION/i, /夹层/i, /珠光砂/i, /涂装/i, /PAINT/i, /DFT/i],
     title: '绝热与涂装',
-    points: [
-      '真空绝热结构注意夹层清洁度、露点与封口前检查',
-      '涂装前表面处理等级、盐分测试、干膜厚度按配套要求',
+    what: '真空绝热结构的性能最终取决于夹层状态与外部防护；涂装决定长期腐蚀寿命。',
+    controls: [
+      '夹层清洁度、露点、封口前检查记录',
+      '绝热材料（珠光砂/多层绝热）填充密度与干燥度',
+      '涂装前表面处理等级、盐分测试、干膜厚度按配套',
       '焊接与涂装的先后顺序、可焊性影响提前确认'
     ],
-    risks: ['夹层残留湿气影响真空度', '涂层未干即封闭'],
-    ask: ['夹层封口前的清洁度与露点要求？', '涂装配套与DFT限值？']
+    inspections: [
+      '表面处理等级（Sa2.5 等）与粗糙度',
+      '盐分测试、环境温湿度记录',
+      '干膜厚度（DFT）测点记录、附着力测试',
+      '夹层露点与填充记录'
+    ],
+    defects: [
+      '夹层残留湿气 → 真空度长期不达标',
+      '涂层厚度不足/漏涂 → 早期锈蚀',
+      '涂装后焊接 → 涂层烧损、需补涂'
+    ],
+    standards: ['涂装配套体系与规格书（ISO 12944 等）', '绝热材料与填充工艺', '真空夹层清洁度要求'],
+    risks: ['夹层湿气影响真空度', '涂层缺陷导致腐蚀'],
+    ask: ['夹层封口前露点/清洁度判据？', '涂装配套与 DFT 限值？', '涂装与焊接的工序衔接如何规定？']
+  },
+  {
+    id: 'heat-treatment',
+    level: 'warn',
+    match: [/热处理/i, /PWHT/i, /固溶/i, /SOLUTION/i, /应力消除/i],
+    title: '热处理（PWHT / 固溶）',
+    what: '消除焊接残余应力或恢复材料性能；做错或漏做，材料性能与尺寸都会出问题。',
+    controls: [
+      '确认哪些焊缝/部件要求热处理（材质+厚度决定）',
+      '升降温速率、保温温度与时间、装炉位置按工艺',
+      '热电偶布置与记录仪校准',
+      '热处理后硬度检测与变形复测'
+    ],
+    inspections: [
+      '热处理曲线记录（升温、保温、降温）',
+      '热电偶布置图与实际位置对照',
+      '硬度检测（母材、热影响区、焊缝）',
+      '处理后尺寸复测（变形）'
+    ],
+    defects: [
+      '温度不足 → 应力未消除',
+      '超温 → 材料性能劣化',
+      '局部热处理温度不均 → 新的应力'
+    ],
+    standards: ['ASME VIII 热处理条款 / EN 13445', '材料热处理工艺', '项目规格书要求'],
+    risks: ['漏做热处理导致应力腐蚀', '超温损伤材料'],
+    ask: ['哪些部位要求热处理、判据是什么？', '热处理后硬度限值？', '是否允许局部热处理？']
+  },
+  {
+    id: 'dimension',
+    level: 'info',
+    match: [/公差/i, /TOLERANCE/i, /DN\s?\d/i, /SCH\s?\d/i],
+    title: '尺寸与公差',
+    what: '分段制作的尺寸链会逐级累积，前期不控，到合拢口就无法挽回。',
+    controls: [
+      '按"筒节→总段→合拢"三级复测，每级留记录',
+      '关键尺寸（支撑环间距、环位置、接口坐标）单列检验表',
+      '注意单位（mm）与比例，别用比例尺换算实际尺寸',
+      '测量工具校准状态与温度影响（大尺寸测量）'
+    ],
+    inspections: [
+      '钢盘尺/激光跟踪仪校准记录',
+      '关键尺寸逐项实测与图纸对比表',
+      '累积偏差趋势分析',
+      '合拢前整体测量报告'
+    ],
+    defects: ['累积偏差到合拢口无法调整', '测量基准不统一导致数据无效'],
+    standards: ['产品几何公差标准', '项目尺寸检验表', '测量设备校准规范'],
+    risks: ['尺寸链累积偏差导致合拢失败'],
+    ask: ['关键尺寸允许偏差表？', '测量基准与测量方法如何统一？']
+  },
+  {
+    id: 'piping-iso',
+    level: 'warn',
+    match: [/管线号/i, /ISO/i, /管段图/i, /SPOOL/i, /ELBOW/i, /TEE\b/i],
+    title: '管系图（ISO / 管段图）',
+    what: '单线表示一段管道的走向、管件、阀门与焊口；是预制、安装、报检的作业依据。',
+    controls: [
+      '沿流向读：起点→管件→阀门→终点，确认方向箭头',
+      '管线号、等级（CLASS）、规格、材质与管线表一致',
+      '焊口编号与实物标记一一对应，区分厂内焊口与现场焊口',
+      '坡度、支吊架、保温/伴热要求按图'
+    ],
+    inspections: [
+      '管件材质与等级表核对（PMI 抽查）',
+      '焊口台账：编号、位置、焊工、NDT 结果',
+      '法兰面型式/等级/垫片与螺栓匹配',
+      '预制尺寸与坡口制备检查'
+    ],
+    defects: [
+      '等级用错（法兰压力等级不符）',
+      '焊口编号错乱导致 NDT 覆盖率统计失真',
+      '坡度方向装反'
+    ],
+    standards: ['管线等级表（Piping Class）', 'ASME B31.3 / 项目管道规范', 'ITP 中焊口检验比例'],
+    risks: ['等级错用导致试压失败', '焊口台账混乱影响交验'],
+    ask: ['本管线焊口 NDT 比例与验收级别？', '等级表版本与图纸一致吗？', '现场焊口与厂内焊口如何区分统计？']
   }
 ]; exports.RULES = RULES;
 
-// 通用提醒（任何图纸都适用）
  const BASELINE = [
-  '先确认版次是否为施工版，再对照变更单',
-  '关键尺寸、关键焊缝单独建检验表，不要只依赖最终检验',
-  '每个分段完成即报检，避免累积到最后一次性处理'
+  '先确认版次是否为施工版（AFC/IFC），再对照变更单',
+  '关键尺寸与关键焊缝单独建检验表，不要只依赖最终检验',
+  '每个分段/管段完成即报检，避免问题累积到最后',
+  '所有检验记录与实物标记要能对上，追溯断了等于没做'
 ]; exports.BASELINE = BASELINE;
 
-// ── 读图指引：按图纸类型给出「这张图是什么 / 按什么顺序读 / 与你岗位的关系」 ──
+// ── 读图指引 ──
  const DRAWING_TYPES = [
   {
     id: 'block-division',
     match: [/分段划分/i, /制作流程/i, /总段/i, /筒节/i, /BLOCK\s*[ABC]/i],
     label: '分段划分 / 制作流程图',
-    what: '把整台设备切成若干个"总段"，规定每段包含哪些筒节、部件，以及各段在什么地方合拢。核心是"怎么切、切完每段多重、每段重心在哪"。',
+    what: '把整台设备切成若干"总段"，规定每段包含哪些筒节、部件，以及各段在什么地方合拢。核心是"怎么切、每段多重、重心在哪"。',
     steps: [
       '先看图签：图号、版次、共几页第几页——确认手上的版本能施工',
       '找分段边界：图上每个总段之间的竖线/断口就是合拢口，记下位置',
@@ -3999,21 +4338,21 @@ __mods["data/knowledge.js"] = { fn: function(module, exports, require){ var Reac
   },
   {
     id: 'iso',
-    match: [/ISO/i, /轴测/i, /单线/i, /ISOMETRIC/i, /SPOOL/i, /管段图/i],
+    match: [/管线号/i, /ISOMETRIC/i, /轴测/i, /单线/i, /SPOOL/i, /管段图/i],
     label: '管道轴测图 / 管段图',
-    what: '用单线表示一段管道的走向、管件、阀门和焊口位置。核心是"从哪到哪、中间有什么、焊口在哪"。',
+    what: '单线表示一段管道的走向、管件、阀门和焊口位置。核心是"从哪到哪、中间有什么、焊口在哪"。',
     steps: [
       '先看标题栏：管线号、管线等级（CLASS）、图号版次',
       '沿流向读：起点（设备口/主管）→ 管件 → 阀门 → 终点，标出方向箭头',
-      '按标注读规格：DN/NPS、壁厚等级 SCH、材质、法兰面型式与压力等级',
-      '数焊口：图上焊口编号（W/FW 开头）逐个记录，区分厂内焊口与现场焊口',
+      '按标注读规格：DN/NPS、壁厚等级、材质、法兰面型式与压力等级',
+      '数焊口：焊口编号逐个记录，区分厂内与现场焊口',
       '看材料表：核对管件数量、材质与图面是否一致'
     ],
     qc: [
       '焊口编号是台账主键，必须与实物标记一致',
-      '现场焊口（FW）与厂内焊口分开统计，报检比例不同',
-      '法兰面型式（RF/FF/RTJ）、等级与垫片必须与等级表一致',
-      '管件材质与管线等级表中的材料一一对应，防止混用'
+      '现场焊口与厂内焊口分开统计，报检比例不同',
+      '法兰面型式/等级/垫片必须与等级表一致',
+      '管件材质与等级表一一对应，防混用'
     ]
   },
   {
@@ -4022,50 +4361,47 @@ __mods["data/knowledge.js"] = { fn: function(module, exports, require){ var Reac
     label: 'P&ID 管道仪表流程图',
     what: '表示工艺系统的连接关系：设备、管线、阀门、仪表、控制回路。核心是"谁连着谁、参数多少、怎么控制"。',
     steps: [
-      '先认图例（LEGEND）：线型、阀门符号、仪表代号含义',
-      '找主流程：从进口到出口，沿主工艺线读一遍',
+      '先认图例：线型、阀门符号、仪表代号含义',
+      '找主流程：从进口到出口沿主工艺线读一遍',
       '读管线标注：管线号、规格、等级、保温/伴热要求',
-      '看仪表回路：位号（PI/TI/FT…）、控制阀、联锁标注',
-      '对照管线表/设备表：图上位号与表格是否一一对应'
+      '看仪表回路：位号、控制阀、联锁标注',
+      '对照管线表/设备表：位号是否一一对应'
     ],
     qc: [
       '管线号与等级必须与管线表一致，这是所有检验文件的基础',
-      '仪表的安装位置、取源部件方向影响管线预制，需与技术确认',
-      '图上标注的试验/吹扫要求（如"需100%RT"）直接决定检验方案'
+      '仪表安装位置、取源部件方向影响管线预制',
+      '图上标注的试验/吹扫要求直接决定检验方案'
     ]
   },
   {
     id: 'bom',
-    match: [/材料表/i, /明细表/i, /BILL\s*OF\s*MATERIAL/i, /BOM/i, /MTO/i],
+    match: [/材料表/i, /明细表/i, /BILL\s*OF\s*MATERIAL/i, /\bBOM\b/i, /\bMTO\b/i],
     label: '材料表 / 明细表',
     what: '列出该图范围内所有部件的序号、名称、规格、材质、数量。核心是"用多少、用什么"。',
     steps: [
       '先看表头：列的定义（序号/名称/规格/材质/数量/备注）',
-      '逐行核对名称与规格是否匹配（如 ELBOW 90 LR DN150）',
-      '注意备注列：常写"含附件""与XX共用"等关键信息',
-      '与图面对照：图上有而表里没有、表里有而图上没有的，都要提出来'
+      '逐行核对名称与规格是否匹配',
+      '注意备注列："含附件""与XX共用"这类信息很关键',
+      '与图面对照：图上有表里没有、表里有图上没有都要提出来'
     ],
     qc: [
-      '材料表的材质与数量是领料、追溯的依据，错了会直接造成错用',
+      '材料表是领料与追溯依据，错了直接造成错用',
       '注意单位（件/套/m），换算错误很常见',
-      '特殊件（异种钢、非标法兰）要有单独的技术确认'
+      '特殊件（异种钢、非标法兰）需单独技术确认'
     ]
   },
   {
     id: 'generic',
     match: [],
     label: '工程图纸',
-    what: '按图签、图面主体、标注、表格四个部分读。',
+    what: '按图签、图面主体、标注、表格四部分读。',
     steps: [
       '先看图签确认图号、版次、比例、单位',
       '找主体视图，判断是平面/剖面/轴测',
       '读尺寸与标注，注意基准和累积尺寸',
-      '看注释（NOTE）与表格，这里往往写着关键要求'
+      '看注释（NOTE）与表格，关键要求常写在这里'
     ],
-    qc: [
-      '版次与变更单先确认',
-      '注释里的要求常被忽略，要逐条对照'
-    ]
+    qc: ['版次与变更单先确认', '注释里的要求常被忽略，要逐条对照']
   }
 ]; exports.DRAWING_TYPES = DRAWING_TYPES;
 
@@ -4076,6 +4412,109 @@ __mods["data/knowledge.js"] = { fn: function(module, exports, require){ var Reac
   }
   return exports.DRAWING_TYPES[exports.DRAWING_TYPES.length - 1];
 } exports.matchDrawingType = matchDrawingType;
+
+}, map: {} };
+__mods["lib/derive.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 推导层：用图上读到的数值做工程核算（不是话术，是算出来的）
+ function deriveAll(blocks, rings) {
+  const perBlock = [];
+  let totalWeight = 0;
+  let totalLength = 0;
+
+  for (const b of blocks || []) {
+    // 段长：取该段识别到的最大 4~6 位数（总长通常是最大的那个）
+    const len = b.totals && b.totals.length ? Math.max.apply(null, b.totals) : null;
+    const w = b.weightSum;
+    // len 单位是 mm，换算成 m 再算单位长度重量（t/m）
+    const unitW = (len && w) ? Math.round((w / (len / 1000)) * 100) / 100 : null;
+    if (w) totalWeight += w;
+    if (len) totalLength += len;
+    // 重量项数与筒节数明显不匹配 → 数据可能不全，推导要打折
+    const weightIncomplete = b.courses > 0 && b.weightCount != null && b.weightCount < Math.max(2, b.courses - 1);
+    perBlock.push({
+      weightIncomplete,
+      block: b.block,
+      length: len,
+      weight: w,
+      unitWeight: unitW,
+      courses: b.courses.length,
+      rings: b.rings.length,
+      ringPerCourse: b.courses.length ? Math.round((b.rings.length / b.courses.length) * 10) / 10 : null
+    });
+  }
+
+  const ringCount = (rings || []).length;
+  const ringBlocks = new Set((rings || []).map(r => r.block).filter(Boolean));
+  const blocksWithoutRing = perBlock.filter(b => b.rings === 0 && b.courses > 0).map(b => b.block);
+
+  const findings = [];
+  // 单位长度重量差异：反映吊装难度与是否需要分吊
+  const incomplete = perBlock.filter(b => b.weightIncomplete).map(b => b.block);
+  if (incomplete.length) {
+    findings.push({
+      level: 'warn',
+      title: '重量数据不完整',
+      detail: incomplete.join('、') + ' 段的重量项数少于筒节数，很可能是重量表被裁切或未识别全。下面的单位重量与合计会偏小，请补齐后再用于吊装核算。'
+    });
+  }
+  const withU = perBlock.filter(b => b.unitWeight != null && !b.weightIncomplete);
+  if (withU.length >= 2) {
+    const max = withU.reduce((a, b) => (a.unitWeight > b.unitWeight ? a : b));
+    const min = withU.reduce((a, b) => (a.unitWeight < b.unitWeight ? a : b));
+    if (max.block !== min.block && min.unitWeight > 0) {
+      const ratio = max.unitWeight / min.unitWeight;
+      findings.push({
+        level: ratio > 1.3 ? 'warn' : 'info',
+        title: '各段单位长度重量差异',
+        detail: max.block + ' 段最重（' + max.unitWeight + ' t/m），' + min.block + ' 段最轻（' + min.unitWeight + ' t/m），相差 ' + Math.round((ratio - 1) * 100) + '%。' +
+          (ratio > 1.3 ? '差异较大，说明该段局部结构密集（环/支撑/接管多），吊装与翻身要单独评估。' : '分布较均匀。')
+      });
+    }
+  }
+  // 段长不均衡
+  const withL = perBlock.filter(b => b.length);
+  if (withL.length >= 2) {
+    const lens = withL.map(b => b.length);
+    const avg = lens.reduce((s, x) => s + x, 0) / lens.length;
+    const dev = withL.map(b => ({ block: b.block, len: b.length, pct: Math.round(((b.length - avg) / avg) * 100) }));
+    const big = dev.filter(d => Math.abs(d.pct) >= 15);
+    if (big.length) {
+      findings.push({
+        level: 'info',
+        title: '分段长度不均衡',
+        detail: big.map(d => d.block + ' 段 ' + d.len + 'mm（偏离平均 ' + (d.pct > 0 ? '+' : '') + d.pct + '%）').join('，') +
+          '。长度差异大通常是为了匹配运输/吊装能力或避开加强环，属于设计意图，但合拢余量要按最长段控制。'
+      });
+    }
+  }
+  // 环覆盖
+  if (ringCount) {
+    findings.push({
+      level: 'info',
+      title: '真空环覆盖情况',
+      detail: '共 ' + ringCount + ' 个，分布在 ' + ringBlocks.size + ' 个段' +
+        (blocksWithoutRing.length ? '；' + blocksWithoutRing.join('、') + ' 段未识别到环——确认是设计如此还是漏读' : '；各段均有环')
+    });
+  }
+  // 重量与节数的关系
+  const heavy = perBlock.filter(b => b.weight != null && !b.weightIncomplete).sort((a, b) => b.weight - a.weight)[0];
+  if (heavy && perBlock.length > 1) {
+    findings.push({
+      level: 'info',
+      title: '最重分段',
+      detail: heavy.block + ' 段 ' + heavy.weight + 't（' + heavy.courses + ' 节）——吊车站位与索具选型按这一段校核。'
+    });
+  }
+
+  return {
+    perBlock,
+    totalWeight: Math.round(totalWeight * 10) / 10,
+    totalLength,
+    ringCount,
+    ringBlocks: Array.from(ringBlocks).sort(),
+    blocksWithoutRing,
+    findings
+  };
+} exports.deriveAll = deriveAll;
 
 }, map: {} };
 __mods["lib/textclean.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 清洗 OCR / 快捷指令提取出来的文字：修断词、错符号、杂质行

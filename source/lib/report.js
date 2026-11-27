@@ -1,6 +1,7 @@
 // 解析引擎 v2：基于坐标做关联 + 一致性校验，而不只是贴标签
 import { RULES, LEVELS, BASELINE, matchDrawingType } from '../data/knowledge.js';
 import { CATS, CAT_ORDER } from './dwgparse.js';
+import { deriveAll } from './derive.js';
 
 function uniq(a) { return Array.from(new Set(a)); }
 
@@ -235,8 +236,11 @@ export function analyze(items) {
     return oa - ob;
   });
 
+  const derived = deriveAll(blockList, ringList);
+
   return {
     guide: matchDrawingType(items),
+    derived,
     blocks: blockList,
     rings: ringList,
     checks,
@@ -290,6 +294,27 @@ export function buildReportText(report, meta) {
   }
   L.push('');
 
+  if (report.derived) {
+    const d = report.derived;
+    L.push('【技术参数（由图上数字推算）】');
+    for (const b of d.perBlock) {
+      const bits = [];
+      if (b.length) bits.push('长 ' + b.length + 'mm');
+      if (b.courses) bits.push(b.courses + ' 节');
+      if (b.rings) bits.push(b.rings + ' 环');
+      if (b.weight) bits.push('重 ' + b.weight + 't');
+      if (b.unitWeight) bits.push('单位重 ' + b.unitWeight + 't/m');
+      if (bits.length) L.push('  · ' + b.block + ' 段：' + bits.join('　'));
+    }
+    if (d.totalWeight) L.push('  · 三段合计重量 ' + d.totalWeight + 't' + (d.totalLength ? '，合计长度 ' + d.totalLength + 'mm' : ''));
+    L.push('');
+    if (d.findings && d.findings.length) {
+      L.push('【由数值推导的判断】');
+      d.findings.forEach(f => L.push((f.level === 'warn' ? '! ' : '· ') + f.title + '：' + f.detail));
+      L.push('');
+    }
+  }
+
   L.push('【自动校验】');
   for (const c of report.checks) {
     const mark = c.level === 'ok' ? '✓' : c.level === 'warn' ? '!' : '·';
@@ -303,10 +328,14 @@ export function buildReportText(report, meta) {
     if (!list.length) continue;
     L.push(title);
     list.forEach((h, i) => {
-      L.push((i + 1) + '. ' + h.rule.title + '（依据：' + h.evidence.join('、') + '）');
-      h.rule.points.forEach(p => L.push('   · ' + p));
-      if (h.rule.risks) h.rule.risks.forEach(r => L.push('   ⚠ ' + r));
-      if (h.rule.ask) h.rule.ask.forEach(q => L.push('   ? ' + q));
+      const r = h.rule;
+      L.push((i + 1) + '. ' + r.title + '（依据：' + h.evidence.join('、') + '）');
+      if (r.what) L.push('   【是什么】' + r.what);
+      if (r.controls) { L.push('   【制作/装配控制点】'); r.controls.forEach(x => L.push('     - ' + x)); }
+      if (r.inspections) { L.push('   【检验项目与方法】'); r.inspections.forEach(x => L.push('     - ' + x)); }
+      if (r.defects) { L.push('   【常见问题】'); r.defects.forEach(x => L.push('     ! ' + x)); }
+      if (r.standards) { L.push('   【标准/文件方向】'); r.standards.forEach(x => L.push('     * ' + x)); }
+      if (r.ask) { L.push('   【该问的问题】'); r.ask.forEach(q => L.push('     ? ' + q)); }
     });
     L.push('');
   }
