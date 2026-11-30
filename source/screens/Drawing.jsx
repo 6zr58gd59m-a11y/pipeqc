@@ -7,6 +7,7 @@ import { analyze, buildReportText } from '../lib/report.js';
 import { LEVELS } from '../data/knowledge.js';
 import { copyText } from '../lib/store.js';
 import { getSettings } from '../lib/translate.js';
+import { readPdf } from '../lib/pdfin.js';
 
 const VIEWS = [
   { id: 'img', label: '看图' },
@@ -441,9 +442,11 @@ export default function Drawing({ toast }) {
 
   function pickFile() { if (fileRef.current) fileRef.current.click(); }
 
-  function onFile(e) {
+  async function onFile(e) {
     const f = e.target.files && e.target.files[0];
     if (!f) return;
+    const isPdf = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name || '');
+    if (isPdf) { await handlePdf(f); e.target.value = ''; return; }
     const fr = new FileReader();
     fr.onload = () => {
       setImg(fr.result); setOcred(null); setItems([]); setTransLines([]);
@@ -452,6 +455,36 @@ export default function Drawing({ toast }) {
     fr.onerror = () => toast('图片读取失败');
     fr.readAsDataURL(f);
     e.target.value = '';
+  }
+
+  // PDF：有文字层就直接抽（准），没有就渲染成高清图再识别
+  async function handlePdf(file) {
+    setBusy(true); setStatus('读取 PDF…'); setPct(20);
+    try {
+      const buf = await file.arrayBuffer();
+      const res = await readPdf(buf, { targetW: 2400 });
+      setPct(60);
+      if (res.mode === 'text') {
+        const thumb = document.createElement('canvas');
+        thumb.width = 10; thumb.height = 10;
+        setImg(null);
+        setOcred({ lines: res.lines, words: res.units, lineBoxes: res.units, image: res.image, confidence: 99, medH: 0 });
+        setItems(annotate(res.units));
+        setStatus(''); setPct(100);
+        toast('PDF 文字层直接抽取：' + res.units.length + ' 行（无需识别，最准）');
+        setView('report');
+      } else {
+        toast('扫描版 PDF，已渲染成高清图，接着做识别');
+        setImg(res.dataUrl);
+        setOcred(null); setItems([]); setTransLines([]); setView('img');
+        setStatus('');
+      }
+    } catch (err) {
+      setStatus('');
+      toast(err.message || 'PDF 读取失败');
+    } finally {
+      setBusy(false); setPct(0);
+    }
   }
 
   async function doOcr(all) {
@@ -582,12 +615,12 @@ export default function Drawing({ toast }) {
         <div className="sub" style={{ marginBottom: 0 }}>拍照 → 识别 → 知识库解析</div>
       </div>
 
-      <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={onFile} />
+      <input ref={fileRef} type="file" accept="image/*,application/pdf" style={{ display: 'none' }} onChange={onFile} />
       <input ref={shotInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={onShotFile} />
 
       <div className="card" style={{ marginTop: 12 }}>
         {!img
-          ? <button className="btn primary block" onClick={pickFile}>📷 拍照 / 选图纸</button>
+          ? <button className="btn primary block" onClick={pickFile}>📷 拍照 / 选图纸 / 导入 PDF</button>
           : <div className="row wrap">
               <button className="btn sm" onClick={pickFile}>换一张</button>
               <button className="btn sm plain" onClick={() => { setImg(null); setOcred(null); setItems([]); setShapes([]); setTransLines([]); }}>移除</button>

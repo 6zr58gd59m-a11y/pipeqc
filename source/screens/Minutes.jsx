@@ -4,6 +4,7 @@ import MicButton from '../components/Mic.jsx';
 import { TEMPLATES, newMeeting } from '../data/templates.js';
 import { load, save, KEYS, copyText, shareText, today } from '../lib/store.js';
 import { translateText, detectLang, sleep } from '../lib/translate.js';
+import { SiteRecorder, fmtTime, marksToText } from '../lib/recorder.js';
 
 const TARGETS = [
   { code: 'en', label: '英语' },
@@ -76,6 +77,62 @@ export default function Minutes({ toast }) {
   const [editingId, setEditingId] = useState(null);
   const [sheet, setSheet] = useState(false);
 
+  // ── 现场记录（嘈杂环境：录音 + 打点，不靠识别）──
+  const recRef = useRef(null);
+  const [recording, setRecording] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [marks, setMarks] = useState([]);
+  const [markText, setMarkText] = useState('');
+  const [markTag, setMarkTag] = useState('问题');
+  const [recResult, setRecResult] = useState(null);
+
+  async function startRec() {
+    try {
+      const r = new SiteRecorder();
+      await r.start(s2 => setElapsed(s2));
+      recRef.current = r;
+      setRecording(true); setMarks([]); setRecResult(null); setElapsed(0);
+    } catch (e) {
+      toast(e.message || '无法开始录音（检查麦克风权限）');
+    }
+  }
+
+  function addMark() {
+    const r = recRef.current;
+    if (!r) return;
+    const m = r.mark(markText, markTag);
+    setMarks(r.marks.slice());
+    setMarkText('');
+    toast('已打点 ' + fmtTime(m.t));
+  }
+
+  async function stopRec() {
+    const r = recRef.current;
+    if (!r) return;
+    const res = await r.stop();
+    recRef.current = null;
+    setRecording(false);
+    if (res && res.blob) {
+      setRecResult({ url: URL.createObjectURL(res.blob), type: res.type, duration: res.duration });
+      setMarks(res.marks || []);
+    }
+  }
+
+  async function exportAudio() {
+    if (!recResult) return;
+    const ext = /mp4|aac/.test(recResult.type) ? 'm4a' : 'webm';
+    const a = document.createElement('a');
+    a.href = recResult.url;
+    a.download = '现场记录-' + new Date().toISOString().slice(0, 10) + '.' + ext;
+    document.body.appendChild(a); a.click(); a.remove();
+    toast('已导出音频（可在「文件」App 里找到）');
+  }
+
+  async function copyMarks() {
+    const ok = await copyText(marksToText(marks, '现场记录 ' + new Date().toLocaleString('zh-CN')));
+    toast(ok ? '打点清单已复制' : '复制失败');
+  }
+
   useEffect(() => { save(KEYS.meetings, meetings); }, [meetings]);
 
   const current = meetings.find(m => m.id === editingId) || null;
@@ -111,6 +168,60 @@ export default function Minutes({ toast }) {
           <div className="sub" style={{ marginBottom: 0 }}>中文记录，一键出双语稿</div>
         </div>
         <button className="btn primary sm" onClick={() => setSheet(true)}>＋ 新建</button>
+      </div>
+
+      <div className="card" style={{ marginTop: 12, borderColor: recording ? 'var(--danger)' : 'var(--line)' }}>
+        <div className="row between">
+          <div>
+            <strong style={{ fontSize: 15 }}>🎙 现场记录</strong>
+            <div className="small muted" style={{ marginTop: 2 }}>
+              {recording ? '录音中 ' + fmtTime(elapsed) : '嘈杂环境用：录音 + 打点，会后回听'}
+            </div>
+          </div>
+          {recording
+            ? <button className="btn sm danger" onClick={stopRec}>■ 停止</button>
+            : <button className="btn sm primary" onClick={startRec}>开始录音</button>}
+        </div>
+
+        {recording && (
+          <div style={{ marginTop: 12 }}>
+            <div className="chips" style={{ marginBottom: 8 }}>
+              {['问题', '整改', '材料', '进度', '船东/船检', '其他'].map(t => (
+                <button key={t} className={'chip' + (markTag === t ? ' on' : '')} onClick={() => setMarkTag(t)}>{t}</button>
+              ))}
+            </div>
+            <div className="row">
+              <input className="input grow" value={markText} placeholder="一句话（可留空，只记时间点）"
+                onChange={e => setMarkText(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') addMark(); }} />
+              <button className="btn sm primary" onClick={addMark}>打点</button>
+            </div>
+          </div>
+        )}
+
+        {marks.length > 0 && (
+          <>
+            <div className="divider" />
+            {marks.map((m, i) => (
+              <div key={i} className="row" style={{ padding: '5px 0', alignItems: 'flex-start' }}>
+                <span className="mono small" style={{ color: 'var(--accent)', flex: 'none' }}>{fmtTime(m.t)}</span>
+                <span className="small" style={{ marginLeft: 8 }}>
+                  {m.tag && <span className="tag">{m.tag}</span>}{m.text}
+                </span>
+              </div>
+            ))}
+            <div className="row wrap" style={{ marginTop: 10 }}>
+              <button className="btn sm ghost" onClick={copyMarks}>复制打点清单</button>
+              {recResult && <button className="btn sm primary" onClick={exportAudio}>导出音频</button>}
+            </div>
+          </>
+        )}
+
+        {!recording && !marks.length && (
+          <div className="hint" style={{ marginTop: 8 }}>
+            噪声下喊话转文字不可靠，所以这里保留完整录音 + 时间点标记：按「打点」记下这一刻的问题，会后按时间回听定位。音频只存本机。
+          </div>
+        )}
       </div>
 
       {meetings.length === 0 && (

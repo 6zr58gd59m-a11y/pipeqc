@@ -1881,6 +1881,7 @@ var _Micjsx = require('../components/Mic.jsx'); var _Micjsx2 = _interopRequireDe
 var _templatesjs = require('../data/templates.js');
 var _storejs = require('../lib/store.js');
 var _translatejs = require('../lib/translate.js');
+var _recorderjs = require('../lib/recorder.js');
 
 const TARGETS = [
   { code: 'en', label: '英语' },
@@ -1953,6 +1954,62 @@ const TARGETS = [
   const [editingId, setEditingId] = _react.useState.call(void 0, null);
   const [sheet, setSheet] = _react.useState.call(void 0, false);
 
+  // ── 现场记录（嘈杂环境：录音 + 打点，不靠识别）──
+  const recRef = _react.useRef.call(void 0, null);
+  const [recording, setRecording] = _react.useState.call(void 0, false);
+  const [elapsed, setElapsed] = _react.useState.call(void 0, 0);
+  const [marks, setMarks] = _react.useState.call(void 0, []);
+  const [markText, setMarkText] = _react.useState.call(void 0, '');
+  const [markTag, setMarkTag] = _react.useState.call(void 0, '问题');
+  const [recResult, setRecResult] = _react.useState.call(void 0, null);
+
+  async function startRec() {
+    try {
+      const r = new (0, _recorderjs.SiteRecorder)();
+      await r.start(s2 => setElapsed(s2));
+      recRef.current = r;
+      setRecording(true); setMarks([]); setRecResult(null); setElapsed(0);
+    } catch (e) {
+      toast(e.message || '无法开始录音（检查麦克风权限）');
+    }
+  }
+
+  function addMark() {
+    const r = recRef.current;
+    if (!r) return;
+    const m = r.mark(markText, markTag);
+    setMarks(r.marks.slice());
+    setMarkText('');
+    toast('已打点 ' + _recorderjs.fmtTime.call(void 0, m.t));
+  }
+
+  async function stopRec() {
+    const r = recRef.current;
+    if (!r) return;
+    const res = await r.stop();
+    recRef.current = null;
+    setRecording(false);
+    if (res && res.blob) {
+      setRecResult({ url: URL.createObjectURL(res.blob), type: res.type, duration: res.duration });
+      setMarks(res.marks || []);
+    }
+  }
+
+  async function exportAudio() {
+    if (!recResult) return;
+    const ext = /mp4|aac/.test(recResult.type) ? 'm4a' : 'webm';
+    const a = document.createElement('a');
+    a.href = recResult.url;
+    a.download = '现场记录-' + new Date().toISOString().slice(0, 10) + '.' + ext;
+    document.body.appendChild(a); a.click(); a.remove();
+    toast('已导出音频（可在「文件」App 里找到）');
+  }
+
+  async function copyMarks() {
+    const ok = await _storejs.copyText.call(void 0, _recorderjs.marksToText.call(void 0, marks, '现场记录 ' + new Date().toLocaleString('zh-CN')));
+    toast(ok ? '打点清单已复制' : '复制失败');
+  }
+
   _react.useEffect.call(void 0, () => { _storejs.save.call(void 0, _storejs.KEYS.meetings, meetings); }, [meetings]);
 
   const current = meetings.find(m => m.id === editingId) || null;
@@ -1988,6 +2045,60 @@ const TARGETS = [
           , React.createElement('div', { className: "sub", style: { marginBottom: 0 },}, "中文记录，一键出双语稿")
         )
         , React.createElement('button', { className: "btn primary sm"  , onClick: () => setSheet(true),}, "＋ 新建" )
+      )
+
+      , React.createElement('div', { className: "card", style: { marginTop: 12, borderColor: recording ? 'var(--danger)' : 'var(--line)' },}
+        , React.createElement('div', { className: "row between" ,}
+          , React.createElement('div', null
+            , React.createElement('strong', { style: { fontSize: 15 },}, "🎙 现场记录" )
+            , React.createElement('div', { className: "small muted" , style: { marginTop: 2 },}
+              , recording ? '录音中 ' + _recorderjs.fmtTime.call(void 0, elapsed) : '嘈杂环境用：录音 + 打点，会后回听'
+            )
+          )
+          , recording
+            ? React.createElement('button', { className: "btn sm danger"  , onClick: stopRec,}, "■ 停止" )
+            : React.createElement('button', { className: "btn sm primary"  , onClick: startRec,}, "开始录音")
+        )
+
+        , recording && (
+          React.createElement('div', { style: { marginTop: 12 },}
+            , React.createElement('div', { className: "chips", style: { marginBottom: 8 },}
+              , ['问题', '整改', '材料', '进度', '船东/船检', '其他'].map(t => (
+                React.createElement('button', { key: t, className: 'chip' + (markTag === t ? ' on' : ''), onClick: () => setMarkTag(t),}, t)
+              ))
+            )
+            , React.createElement('div', { className: "row",}
+              , React.createElement('input', { className: "input grow" , value: markText, placeholder: "一句话（可留空，只记时间点）",
+                onChange: e => setMarkText(e.target.value),
+                onKeyDown: e => { if (e.key === 'Enter') addMark(); },} )
+              , React.createElement('button', { className: "btn sm primary"  , onClick: addMark,}, "打点")
+            )
+          )
+        )
+
+        , marks.length > 0 && (
+          React.createElement(React.Fragment, null
+            , React.createElement('div', { className: "divider",} )
+            , marks.map((m, i) => (
+              React.createElement('div', { key: i, className: "row", style: { padding: '5px 0', alignItems: 'flex-start' },}
+                , React.createElement('span', { className: "mono small" , style: { color: 'var(--accent)', flex: 'none' },}, _recorderjs.fmtTime.call(void 0, m.t))
+                , React.createElement('span', { className: "small", style: { marginLeft: 8 },}
+                  , m.tag && React.createElement('span', { className: "tag",}, m.tag), m.text
+                )
+              )
+            ))
+            , React.createElement('div', { className: "row wrap" , style: { marginTop: 10 },}
+              , React.createElement('button', { className: "btn sm ghost"  , onClick: copyMarks,}, "复制打点清单")
+              , recResult && React.createElement('button', { className: "btn sm primary"  , onClick: exportAudio,}, "导出音频")
+            )
+          )
+        )
+
+        , !recording && !marks.length && (
+          React.createElement('div', { className: "hint", style: { marginTop: 8 },}, "噪声下喊话转文字不可靠，所以这里保留完整录音 + 时间点标记：按「打点」记下这一刻的问题，会后按时间回听定位。音频只存本机。"
+
+          )
+        )
       )
 
       , meetings.length === 0 && (
@@ -2367,7 +2478,7 @@ function MeetingEditor({ meeting: m, patch, onBack, onDelete, toast }) {
   );
 }
 
-}, map: {"../lib/speech.js":"lib/speech.js","../components/Mic.jsx":"components/Mic.jsx","../data/templates.js":"data/templates.js","../lib/store.js":"lib/store.js","../lib/translate.js":"lib/translate.js"} };
+}, map: {"../lib/speech.js":"lib/speech.js","../components/Mic.jsx":"components/Mic.jsx","../data/templates.js":"data/templates.js","../lib/store.js":"lib/store.js","../lib/translate.js":"lib/translate.js","../lib/recorder.js":"lib/recorder.js"} };
 __mods["data/templates.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 会议纪要模板：管系质检常见会议
  const TEMPLATES = [
   {
@@ -2436,6 +2547,87 @@ __mods["data/templates.js"] = { fn: function(module, exports, require){ var Reac
 } exports.newMeeting = newMeeting;
 
 }, map: {} };
+__mods["lib/recorder.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 现场记录：录音 + 打点（不依赖语音识别，噪声环境下靠录音回听 + 结构化标记）
+
+ class SiteRecorder {
+  constructor() {
+    this.stream = null;
+    this.rec = null;
+    this.chunks = [];
+    this.marks = [];
+    this.startedAt = 0;
+    this.timer = null;
+  }
+
+  static supported() {
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+  }
+
+  async start(onTick) {
+    if (!SiteRecorder.supported()) throw new Error('这台设备不支持网页录音');
+    this.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+    const types = ['audio/mp4', 'audio/aac', 'audio/webm;codecs=opus', 'audio/webm'];
+    let mime = '';
+    for (const t of types) if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) { mime = t; break; }
+    this.rec = new MediaRecorder(this.stream, mime ? { mimeType: mime } : undefined);
+    this.chunks = [];
+    this.marks = [];
+    this.startedAt = Date.now();
+    this.rec.ondataavailable = e => { if (e.data && e.data.size) this.chunks.push(e.data); };
+    this.rec.start(1000);
+    if (onTick) this.timer = setInterval(() => onTick(this.elapsed()), 500);
+    return this;
+  }
+
+  elapsed() { return this.startedAt ? (Date.now() - this.startedAt) / 1000 : 0; }
+
+  // 打点：记时间 + 文字 + 标签
+  mark(text, tag) {
+    const m = { t: this.elapsed(), text: (text || '').trim(), tag: tag || '' };
+    this.marks.push(m);
+    return m;
+  }
+
+  async stop() {
+    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    const rec = this.rec;
+    if (!rec) return null;
+    const done = new Promise(res => { rec.onstop = () => res(); });
+    try { rec.stop(); } catch (e) {}
+    await done;
+    try { this.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    const type = rec.mimeType || 'audio/mp4';
+    const blob = new Blob(this.chunks, { type });
+    this.rec = null; this.stream = null;
+    return { blob, type, duration: this.elapsed(), marks: this.marks.slice() };
+  }
+
+  cancel() {
+    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+    try { if (this.rec && this.rec.state !== 'inactive') this.rec.stop(); } catch (e) {}
+    try { if (this.stream) this.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    this.rec = null; this.stream = null;
+  }
+} exports.SiteRecorder = SiteRecorder;
+
+ function fmtTime(sec) {
+  const s = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(s / 60), r = s % 60;
+  return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+} exports.fmtTime = fmtTime;
+
+ function marksToText(marks, title) {
+  const L = [title || '现场记录', ''];
+  if (!marks || !marks.length) { L.push('（没有打点）'); return L.join('\n'); }
+  for (const m of marks) {
+    L.push('[' + fmtTime(m.t) + ']' + (m.tag ? ' 【' + m.tag + '】' : '') + ' ' + (m.text || ''));
+  }
+  return L.join('\n');
+} exports.marksToText = marksToText;
+
+}, map: {} };
 __mods["screens/Drawing.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _react = require('react');
 var _ocrjs = require('../lib/ocr.js');
 var _translatejs = require('../lib/translate.js');
@@ -2445,6 +2637,7 @@ var _reportjs = require('../lib/report.js');
 var _knowledgejs = require('../data/knowledge.js');
 var _storejs = require('../lib/store.js');
 
+var _pdfinjs = require('../lib/pdfin.js');
 
 const VIEWS = [
   { id: 'img', label: '看图' },
@@ -2879,9 +3072,11 @@ const MARK_COLOR = '#E11D48';
 
   function pickFile() { if (fileRef.current) fileRef.current.click(); }
 
-  function onFile(e) {
+  async function onFile(e) {
     const f = e.target.files && e.target.files[0];
     if (!f) return;
+    const isPdf = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name || '');
+    if (isPdf) { await handlePdf(f); e.target.value = ''; return; }
     const fr = new FileReader();
     fr.onload = () => {
       setImg(fr.result); setOcred(null); setItems([]); setTransLines([]);
@@ -2890,6 +3085,36 @@ const MARK_COLOR = '#E11D48';
     fr.onerror = () => toast('图片读取失败');
     fr.readAsDataURL(f);
     e.target.value = '';
+  }
+
+  // PDF：有文字层就直接抽（准），没有就渲染成高清图再识别
+  async function handlePdf(file) {
+    setBusy(true); setStatus('读取 PDF…'); setPct(20);
+    try {
+      const buf = await file.arrayBuffer();
+      const res = await _pdfinjs.readPdf.call(void 0, buf, { targetW: 2400 });
+      setPct(60);
+      if (res.mode === 'text') {
+        const thumb = document.createElement('canvas');
+        thumb.width = 10; thumb.height = 10;
+        setImg(null);
+        setOcred({ lines: res.lines, words: res.units, lineBoxes: res.units, image: res.image, confidence: 99, medH: 0 });
+        setItems(_dwgparsejs.annotate.call(void 0, res.units));
+        setStatus(''); setPct(100);
+        toast('PDF 文字层直接抽取：' + res.units.length + ' 行（无需识别，最准）');
+        setView('report');
+      } else {
+        toast('扫描版 PDF，已渲染成高清图，接着做识别');
+        setImg(res.dataUrl);
+        setOcred(null); setItems([]); setTransLines([]); setView('img');
+        setStatus('');
+      }
+    } catch (err) {
+      setStatus('');
+      toast(err.message || 'PDF 读取失败');
+    } finally {
+      setBusy(false); setPct(0);
+    }
   }
 
   async function doOcr(all) {
@@ -3020,12 +3245,12 @@ const MARK_COLOR = '#E11D48';
         , React.createElement('div', { className: "sub", style: { marginBottom: 0 },}, "拍照 → 识别 → 知识库解析"    )
       )
 
-      , React.createElement('input', { ref: fileRef, type: "file", accept: "image/*", style: { display: 'none' }, onChange: onFile,} )
+      , React.createElement('input', { ref: fileRef, type: "file", accept: "image/*,application/pdf", style: { display: 'none' }, onChange: onFile,} )
       , React.createElement('input', { ref: shotInputRef, type: "file", accept: "image/*", style: { display: 'none' }, onChange: onShotFile,} )
 
       , React.createElement('div', { className: "card", style: { marginTop: 12 },}
         , !img
-          ? React.createElement('button', { className: "btn primary block"  , onClick: pickFile,}, "📷 拍照 / 选图纸"   )
+          ? React.createElement('button', { className: "btn primary block"  , onClick: pickFile,}, "📷 拍照 / 选图纸 / 导入 PDF"      )
           : React.createElement('div', { className: "row wrap" ,}
               , React.createElement('button', { className: "btn sm" , onClick: pickFile,}, "换一张")
               , React.createElement('button', { className: "btn sm plain"  , onClick: () => { setImg(null); setOcred(null); setItems([]); setShapes([]); setTransLines([]); },}, "移除")
@@ -3491,7 +3716,7 @@ const MARK_COLOR = '#E11D48';
   );
 } exports.default = Drawing;
 
-}, map: {"../lib/ocr.js":"lib/ocr.js","../lib/translate.js":"lib/translate.js","../lib/dwgparse.js":"lib/dwgparse.js","../data/glossary.js":"data/glossary.js","../lib/report.js":"lib/report.js","../data/knowledge.js":"data/knowledge.js","../lib/store.js":"lib/store.js"} };
+}, map: {"../lib/ocr.js":"lib/ocr.js","../lib/translate.js":"lib/translate.js","../lib/dwgparse.js":"lib/dwgparse.js","../data/glossary.js":"data/glossary.js","../lib/report.js":"lib/report.js","../data/knowledge.js":"data/knowledge.js","../lib/store.js":"lib/store.js","../lib/pdfin.js":"lib/pdfin.js"} };
 __mods["lib/ocr.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _docscanjs = require('./docscan.js');
 
 // 图纸文字识别（OCR）：用 tesseract.js，在本地 WebAssembly 里跑，图片不出手机
@@ -5250,6 +5475,117 @@ __mods["lib/derive.js"] = { fn: function(module, exports, require){ var React = 
     findings
   };
 } exports.deriveAll = deriveAll;
+
+}, map: {} };
+__mods["lib/pdfin.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// PDF 导入：优先抽取文字层（矢量 PDF，100% 准确）；扫描版 PDF 渲染成高清图再识别
+
+let pdfjsPromise = null;
+const BASES = [
+  'https://fastly.jsdelivr.net/npm/pdfjs-dist@3.11.174',
+  'https://unpkg.com/pdfjs-dist@3.11.174'
+];
+
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = src; s.async = true;
+    s.onload = () => res(); s.onerror = () => rej(new Error('load fail'));
+    document.head.appendChild(s);
+  });
+}
+
+async function loadPdfJs() {
+  if (pdfjsPromise) return pdfjsPromise;
+  pdfjsPromise = (async () => {
+    if (window.pdfjsLib && window.pdfjsLib.getDocument) return window.pdfjsLib;
+    for (const base of BASES) {
+      try {
+        await loadScript(base + '/build/pdf.min.js');
+        if (window.pdfjsLib && window.pdfjsLib.getDocument) {
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = base + '/build/pdf.worker.min.js';
+          return window.pdfjsLib;
+        }
+      } catch (e) { /* 换下一个源 */ }
+    }
+    pdfjsPromise = null;
+    throw new Error('PDF 组件加载失败，检查网络后重试');
+  })();
+  return pdfjsPromise;
+}
+
+ async function readPdf(arrayBuffer, opts = {}) {
+  const pdfjs = await loadPdfJs();
+  const doc = await pdfjs.getDocument({ data: arrayBuffer, isEvalSupported: false }).promise;
+  const pageNo = Math.min(Math.max(1, opts.page || 1), doc.numPages);
+  const page = await doc.getPage(pageNo);
+  const vp = page.getViewport({ scale: 1 });
+
+  // ① 先抽文字层
+  let textItems = [];
+  try {
+    const tc = await page.getTextContent();
+    textItems = (tc.items || []).filter(it => (it.str || '').trim());
+  } catch (e) { textItems = []; }
+
+  if (textItems.length > 12) {
+    // 有矢量文字：直接按坐标还原成行
+    const rows = [];
+    for (const it of textItems) {
+      const tr = it.transform || [1, 0, 0, 1, 0, 0];
+      const x = tr[4], y = tr[5];
+      const h = Math.abs(tr[3]) || (it.height || 10);
+      let best = null;
+      for (const r of rows) {
+        if (Math.abs(r.y - y) < Math.max(r.h, h) * 0.6) { best = r; break; }
+      }
+      if (!best) { best = { y, h, parts: [] }; rows.push(best); }
+      best.parts.push({ x, w: it.width || 0, s: it.str, h });
+      best.h = Math.max(best.h, h);
+    }
+    // PDF 坐标 y 向上 → 画布 y 向下
+    const units = rows
+      .sort((a, b) => b.y - a.y)
+      .map(r => {
+        r.parts.sort((a, b) => a.x - b.x);
+        const text = r.parts.map(p => p.s).join(' ').replace(/\s+/g, ' ').trim();
+        const x0 = Math.min(...r.parts.map(p => p.x));
+        const x1 = Math.max(...r.parts.map(p => p.x + p.w));
+        const top = vp.height - r.y - r.h;
+        return {
+          text, conf: 99,
+          box: { x0, y0: top, x1, y1: top + r.h * 1.3 }
+        };
+      })
+      .filter(u => u.text && /[A-Za-z0-9\u4e00-\u9fff]{2}/.test(u.text));
+
+    return {
+      mode: 'text',
+      units,
+      lines: units.map(u => u.text),
+      image: { width: vp.width, height: vp.height, origW: vp.width, origH: vp.height },
+      numPages: doc.numPages,
+      pageNo
+    };
+  }
+
+  // ② 扫描版 PDF：按高倍率渲染成图（相当于 200-300dpi 扫描件）
+  const targetW = opts.targetW || 2400;
+  const scale = Math.min(6, Math.max(1, targetW / vp.width));
+  const vp2 = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(vp2.width);
+  canvas.height = Math.round(vp2.height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport: vp2 }).promise;
+  return {
+    mode: 'image',
+    dataUrl: canvas.toDataURL('image/png'),
+    width: canvas.width, height: canvas.height,
+    numPages: doc.numPages,
+    pageNo
+  };
+} exports.readPdf = readPdf;
 
 }, map: {} };
 __mods["screens/Dict.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _react = require('react');
