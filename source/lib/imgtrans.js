@@ -50,7 +50,29 @@ function phraseFirst(text) {
     const re = new RegExp('(^|[^A-Za-z])' + en.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=[^A-Za-z]|$)', 'gi');
     if (re.test(out)) { out = out.replace(re, (m, p1) => p1 + zh); hit = true; }
   }
-  return hit ? out.replace(/\s{2,}/g, ' ').trim() : null;
+  if (!hit) return null;
+  const clean = out.replace(/\s{2,}/g, ' ').trim();
+  // 还有英文残留 → 不算命中，整句交给翻译引擎，避免"半中半英"
+  if (/[A-Za-z]{4,}/.test(clean)) return null;
+  return clean;
+}
+
+// 机器翻译常见的错译 → 行业正确说法
+const ZH_FIX = [
+  ['固定支持', '固定支撑'], ['滑动支持', '滑动支撑'], ['支撑圈', '支撑环'],
+  ['并线板', '覆板'], ['并线', '覆板'], ['双层板', '覆板'], ['壳牌', '壳体'], ['外壳', '壳体'],
+  ['展望未来', '视向'], ['向前看', '视向'],
+  ['焊接工艺规范', '焊接工艺规程'], ['程序规范', '工艺规程'],
+  ['详情', '详图'], ['细节', '详图'], ['部分', '剖面'], ['截面', '剖面'],
+  ['总页数', '共几页'], ['页', '页码']
+];
+function fixZh(zh) {
+  let out = String(zh || '');
+  for (const [wrong, right] of ZH_FIX) {
+    if (wrong === '页' ) continue;   // 太短，跳过避免误伤
+    out = out.split(wrong).join(right);
+  }
+  return out;
 }
 
 function glossaryFirst(text) {
@@ -81,16 +103,20 @@ export function drawOverlay(img, items, trMap, maxW = 1600) {
     const bx = it.box.x0 * ratio, by = it.box.y0 * ratio;
     const bw = Math.max(8, (it.box.x1 - it.box.x0) * ratio);
     const bh = Math.max(8, (it.box.y1 - it.box.y0) * ratio);
-    x.fillStyle = 'rgba(255,255,255,0.95)';
-    x.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
-    let fs = Math.max(8, Math.round(bh * 0.8));
+    let fs = Math.max(9, Math.round(bh * 0.82));
     x.font = fs + 'px -apple-system, "PingFang SC", system-ui';
-    while (fs > 7 && x.measureText(tr).width > bw) {
+    let tw = x.measureText(tr).width;
+    while (fs > 7 && tw > bw * 1.6) {
       fs -= 1;
       x.font = fs + 'px -apple-system, "PingFang SC", system-ui';
+      tw = x.measureText(tr).width;
     }
+    // 白底按实际文字宽度铺开，彻底盖住原文
+    const cw = Math.min(w - bx, Math.max(bw, tw) + 3);
+    x.fillStyle = '#ffffff';
+    x.fillRect(bx - 2, by - 2, cw + 4, bh + 4);
     x.fillStyle = '#0B4FA8';
-    x.fillText(tr, bx, by + bh * 0.78);
+    x.fillText(tr, bx, by + bh * 0.8);
   }
   return c.toDataURL('image/jpeg', 0.9);
 }
@@ -177,7 +203,9 @@ async function translateUnits(items, hooks) {
       onProgress: (p, i, total) => hooks.onProgress && hooks.onProgress(0.7 + (i / Math.max(1, total)) * 0.28)
     });
     for (const r of apiRows) {
-      if (r.dst && r.dst.trim() && r.dst.trim() !== r.src.trim()) trMap.set(r.src.trim(), r.dst.trim());
+      if (r.dst && r.dst.trim() && r.dst.trim() !== r.src.trim()) {
+        trMap.set(r.src.trim(), fixZh(r.dst.trim()));
+      }
     }
   }
   const rows = list.map(t => ({
