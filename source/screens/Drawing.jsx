@@ -7,6 +7,7 @@ import { analyze, buildReportText } from '../lib/report.js';
 import { LEVELS } from '../data/knowledge.js';
 import { copyText } from '../lib/store.js';
 import { readPdf } from '../lib/pdfin.js';
+import { runPpOcr } from '../lib/ppocr.js';
 
 const VIEWS = [
   { id: 'img', label: '看图' },
@@ -27,6 +28,7 @@ const TOOLS = [
 const MARK_COLOR = '#E11D48';
 
 export default function Drawing({ toast }) {
+  if (typeof window !== 'undefined') window.__ppocr = runPpOcr;
   const [img, setImg] = useState(null);
   const [ocred, setOcred] = useState(null);
   const [items, setItems] = useState([]);
@@ -492,12 +494,60 @@ export default function Drawing({ toast }) {
         setStatus('');
         setBusy(false);
         toast('扫描版 PDF，已按 ' + res.width + 'px 渲染，正在自动识别…');
-        await doOcr(true, res.dataUrl);
+        await doPpOcr(res.dataUrl);
         return;
       }
     } catch (err) {
       setStatus('');
       toast(err.message || 'PDF 读取失败');
+    } finally {
+      setBusy(false); setPct(0);
+    }
+  }
+
+  // 深度学习识别（PP-OCR）：识别率远高于 tesseract，是本 app 的主力引擎
+  async function doPpOcr(srcDataUrl) {
+    const source = srcDataUrl || img;
+    if (!source) { toast('先选一张图纸'); return; }
+    setBusy(true); setItems([]); setOcred(null); setTransLines([]); setStatus('准备模型…'); setPct(5);
+    try {
+      const im = await new Promise((res, rej) => {
+        const i2 = new Image();
+        i2.onload = () => res(i2); i2.onerror = () => rej(new Error('图片读取失败'));
+        i2.src = source;
+      });
+      // 限制到 2400px 以内，兼顾精度与速度
+      const MAXS = 2400;
+      const ratio = Math.min(1, MAXS / Math.max(im.naturalWidth, im.naturalHeight));
+      const cw = Math.round(im.naturalWidth * ratio), ch = Math.round(im.naturalHeight * ratio);
+      const cv = document.createElement('canvas');
+      cv.width = cw; cv.height = ch;
+      const cx = cv.getContext('2d');
+      cx.fillStyle = '#fff'; cx.fillRect(0, 0, cw, ch);
+      cx.imageSmoothingQuality = 'high';
+      cx.drawImage(im, 0, 0, cw, ch);
+
+      const res = await runPpOcr(cv, {
+        onStatus: m => setStatus(m),
+        onProgress: p => setPct(10 + Math.round(p * 85))
+      });
+      const k = im.naturalWidth / cw;   // 回到原图坐标
+      const units = res.items.map(it => ({
+        text: it.text,
+        conf: it.conf,
+        box: {
+          x0: it.box.x0 * k, y0: it.box.y0 * k,
+          x1: it.box.x1 * k, y1: it.box.y1 * k
+        }
+      }));
+      setOcred({ lines: units.map(u => u.text), words: units, lineBoxes: units, image: { width: im.naturalWidth, height: im.naturalHeight, origW: im.naturalWidth, origH: im.naturalHeight }, confidence: null });
+      setItems(annotate(units));
+      setStatus(''); setPct(100);
+      toast(units.length ? '深度学习识别到 ' + units.length + ' 条文字' : '没识别出文字');
+      if (units.length) setView('report');
+    } catch (e) {
+      setStatus('');
+      toast(e.message || '深度学习识别失败');
     } finally {
       setBusy(false); setPct(0);
     }
@@ -681,15 +731,13 @@ export default function Drawing({ toast }) {
         </label>
 
         <div className="row wrap" style={{ marginTop: 12 }}>
-          <button className="btn primary grow" onClick={() => doOcrTiles()} disabled={busy || !img}>
-            {busy ? <><span className="spin" /> {status || '处理中'}</> : '整页自动分块识别'}
+          <button className="btn primary grow" onClick={() => doPpOcr()} disabled={busy || !img}>
+            {busy ? <><span className="spin" /> {status || '处理中'}</> : '🧠 深度学习识别（推荐）'}
           </button>
         </div>
         <div className="row wrap" style={{ marginTop: 8 }}>
-          <button className="btn sm ghost" onClick={() => doOcrTiles(2, 2)} disabled={busy || !img}>2×2 快</button>
-          <button className="btn sm ghost" onClick={() => doOcrTiles(4, 4)} disabled={busy || !img}>4×4 细</button>
-          <button className="btn sm ghost" onClick={() => doOcrTiles(6, 6)} disabled={busy || !img}>6×6 最细</button>
-          <button className="btn sm plain" onClick={() => doOcr(true)} disabled={busy || !img}>整页（字大时用）</button>
+          <button className="btn sm ghost" onClick={() => doOcrTiles()} disabled={busy || !img}>本地分块（旧引擎）</button>
+          <button className="btn sm plain" onClick={() => doOcr(true)} disabled={busy || !img}>整页（旧引擎）</button>
         </div>
         {busy && pct > 0 && <div className="progress" style={{ marginTop: 10 }}><i style={{ width: pct + '%' }} /></div>}
         <div className="hint" style={{ marginTop: 10 }}>
