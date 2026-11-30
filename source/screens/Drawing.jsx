@@ -41,11 +41,13 @@ export default function Drawing({ toast }) {
   const [rotate, setRotate] = useState(0);
   const [hiAcc, setHiAcc] = useState(true);
   const [noLines, setNoLines] = useState(false);
+  const [showFindings, setShowFindings] = useState(true);
   const [zoom, setZoom] = useState(1);
   // 默认只显示有意义的类别（备注/材料表行不画框，避免图面太乱）
+  // 默认全部类别都画框（否则识别出的"其他文字"不显示，看起来像没起作用）
   const catOn = (() => {
     const o = {};
-    CAT_ORDER.forEach(k => { o[k] = k !== 'note' && k !== 'bom'; });
+    CAT_ORDER.forEach(k => { o[k] = true; });
     return o;
   })();
   const [transLines, setTransLines] = useState([]);
@@ -75,7 +77,7 @@ export default function Drawing({ toast }) {
     im.src = img;
   }, [img]);
 
-  useEffect(() => { draw(); }, [items, view, shapes, draft]);
+  useEffect(() => { draw(); }, [items, view, shapes, draft, showFindings]);
 
   function setDraftBoth(d) { draftRef.current = d; setDraft(d); }
 
@@ -156,6 +158,31 @@ export default function Drawing({ toast }) {
       }
       ctx.setLineDash([]);
     }
+    // 自动标注：规则编号 + 引线 + 短标签
+    if (showFindings && anchors.length) {
+      const sxA = ocred && ocred.image ? size.w / ocred.image.width : 1;
+      const syA = ocred && ocred.image ? size.h / ocred.image.height : 1;
+      const R = Math.max(9, Math.round(size.w / 130));
+      for (const a of anchors) {
+        const col = a.level === 'key' ? '#D92D20' : a.level === 'warn' ? '#B25E09' : '#0B6BCB';
+        const x = a.box.x0 * sxA, y = a.box.y0 * syA;
+        const w = (a.box.x1 - a.box.x0) * sxA, hh = (a.box.y1 - a.box.y0) * syA;
+        // 框
+        ctx.lineWidth = Math.max(2, R / 5);
+        ctx.strokeStyle = col;
+        ctx.setLineDash([]);
+        ctx.strokeRect(x - 2, y - 2, w + 4, hh + 4);
+        // 编号圆
+        const cx = x - R * 0.2, cy = y - R * 0.2;
+        ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold ' + Math.round(R * 1.25) + 'px -apple-system, system-ui';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(a.n), cx, cy);
+        ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      }
+    }
+
     for (const s of shapes) drawShape(ctx, s);
     if (draft) drawShape(ctx, draft);
   }
@@ -619,6 +646,31 @@ export default function Drawing({ toast }) {
   const summary = summarize(items);
   const report = analyze(items);
 
+  // 自动标注锚点：每条命中的规则 → 图上对应的文字框
+  const anchors = (() => {
+    if (!report || !report.hits) return [];
+    const out = [];
+    const use = items.filter(it => it.box);
+    for (const h of report.hits) {
+      let hit = null;
+      for (const it of use) {
+        if (h.rule.match.some(re => re.test(it.text))) { hit = it; break; }
+      }
+      if (!hit) continue;
+      out.push({
+        n: out.length + 1,
+        level: h.rule.level,
+        title: h.rule.title,
+        points: h.rule.points || [],
+        asks: h.rule.ask || [],
+        box: hit.box,
+        evidence: hit.text
+      });
+      if (out.length >= 9) break;
+    }
+    return out;
+  })();
+
   async function copyReport() {
     const txt = buildReportText(report, { byCat: summary.byCat });
     const ok = await copyText(txt);
@@ -935,6 +987,33 @@ export default function Drawing({ toast }) {
                 onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}
                 onPointerCancel={() => setDraftBoth(null)}
                 style={{ width: '100%', borderRadius: 8, background: '#fff', display: 'block', touchAction: tool === 'view' ? 'auto' : 'none' }} />
+              {anchors.length > 0 && (
+                <>
+                  <label className="row between" style={{ marginTop: 10, alignItems: 'center' }}>
+                    <span className="small">自动标注解析结果（{anchors.length} 处）</span>
+                    <input type="checkbox" checked={showFindings} style={{ width: 22, height: 22 }} onChange={e => setShowFindings(e.target.checked)} />
+                  </label>
+                  {showFindings && (
+                    <div style={{ marginTop: 8 }}>
+                      {anchors.map(a => (
+                        <div key={a.n} className="row" style={{ alignItems: 'flex-start', padding: '5px 0' }}>
+                          <span style={{
+                            flex: 'none', width: 20, height: 20, borderRadius: 10, textAlign: 'center', lineHeight: '20px',
+                            fontSize: 12, fontWeight: 700, color: '#fff',
+                            background: a.level === 'key' ? '#D92D20' : a.level === 'warn' ? '#B25E09' : '#0B6BCB'
+                          }}>{a.n}</span>
+                          <div className="grow" style={{ marginLeft: 8 }}>
+                            <div className="small" style={{ fontWeight: 600 }}>{a.title}</div>
+                            <div className="small" style={{ color: 'var(--muted)', lineHeight: 1.6 }}>
+                              {a.points[0]}{a.points.length > 1 ? ' …' : ''}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
               <div className="row wrap" style={{ marginTop: 10 }}>
                 <button className="btn sm plain" onClick={() => setShapes(s => s.slice(0, -1))} disabled={!shapes.length}>撤销</button>
                 <button className="btn sm plain" onClick={() => setShapes([])} disabled={!shapes.length}>清空标注</button>
