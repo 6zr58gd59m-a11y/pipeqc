@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { runOcr, preprocess } from '../lib/ocr.js';
 import { translateLines } from '../lib/translate.js';
 import { CATS, CAT_ORDER, annotate, summarize, toTSV } from '../lib/dwgparse.js';
-import { findTerms } from '../data/glossary.js';
+import { findTerms, glossaryTranslate } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
 import { LEVELS } from '../data/knowledge.js';
 import { copyText } from '../lib/store.js';
@@ -47,6 +47,8 @@ export default function Drawing({ toast }) {
   const [biBusy, setBiBusy] = useState(false);
   const [biPct, setBiPct] = useState(0);
   const [biDone, setBiDone] = useState(false);
+  const [trMap, setTrMap] = useState(null);     // 原文 → 译文
+  const [showTr, setShowTr] = useState(true);   // 原图叠译文
   const [zoom, setZoom] = useState(1);
   // 默认只显示有意义的类别（备注/材料表行不画框，避免图面太乱）
   // 默认全部类别都画框（否则识别出的"其他文字"不显示，看起来像没起作用）
@@ -82,7 +84,7 @@ export default function Drawing({ toast }) {
     im.src = img;
   }, [img]);
 
-  useEffect(() => { draw(); }, [items, view, shapes, draft, showFindings]);
+  useEffect(() => { draw(); }, [items, view, shapes, draft, showFindings, showTr, trMap]);
 
   function setDraftBoth(d) { draftRef.current = d; setDraft(d); }
 
@@ -163,6 +165,30 @@ export default function Drawing({ toast }) {
       }
       ctx.setLineDash([]);
     }
+    // 原图叠译文：在白底块上写中文，位置与原英文一致
+    if (showTr && trMap && trMap.size && ocred && ocred.image) {
+      const sxs = size.w / ocred.image.width;
+      const sys = size.h / ocred.image.height;
+      for (const it of items) {
+        if (!it.box) continue;
+        const tr = trMap.get((it.text || '').trim());
+        if (!tr) continue;
+        const x = it.box.x0 * sxs, y = it.box.y0 * sys;
+        const w = Math.max(8, (it.box.x1 - it.box.x0) * sxs);
+        const h = Math.max(8, (it.box.y1 - it.box.y0) * sys);
+        ctx.fillStyle = 'rgba(255,255,255,0.94)';
+        ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
+        let fs = Math.max(7, Math.round(h * 0.78));
+        ctx.font = fs + 'px -apple-system, "PingFang SC", system-ui';
+        while (fs > 6 && ctx.measureText(tr).width > w) {
+          fs -= 1;
+          ctx.font = fs + 'px -apple-system, "PingFang SC", system-ui';
+        }
+        ctx.fillStyle = '#0B4FA8';
+        ctx.fillText(tr, x, y + h * 0.78);
+      }
+    }
+
     // 自动标注：规则编号 + 引线 + 短标签
     if (showFindings && anchors.length) {
       const sxA = ocred && ocred.image ? size.w / ocred.image.width : 1;
@@ -592,18 +618,34 @@ export default function Drawing({ toast }) {
   }
 
   // 英文文档自动翻译：逐行出中文，做成双语对照
+  // 先用术语库直译（专业词更准，且不耗翻译额度）
+  function glossaryFirst(text) {
+    try {
+      const r = glossaryTranslate(text, 'en2zh');
+      if (r && r.text && r.text.trim() && r.text.trim() !== text.trim() && (r.hits || []).length) {
+        return r.text.trim();
+      }
+    } catch (e) {}
+    return null;
+  }
+
   async function translateDoc(units) {
     const list = (units || []).filter(u => u.text && u.text.trim().length > 1);
     if (!list.length) return;
     const seen = new Set();
     const lines = [];
+    const localMap = new Map();
     for (const u of list) {
       const t = u.text.trim();
       if (seen.has(t)) continue;
       seen.add(t);
-      lines.push(t);
+      const g = glossaryFirst(t);
+      if (g) localMap.set(t, g);      // 术语库能译的先本地解决
+      else lines.push(t);
       if (lines.length >= 50) break;
     }
+    // 术语库已解决的部分先上图
+    if (localMap.size) { setTrMap(new Map(localMap)); setShowTr(true); }
     setBiBusy(true); setBiPct(0); setBiDone(false);
     try {
       const res = await translateLines(lines, 'en', 'zh-CN', {
@@ -612,6 +654,10 @@ export default function Drawing({ toast }) {
       });
       const rows = res.map(r => ({ src: r.src, dst: r.dst, state: r.state }));
       setBi(rows);
+      const m = new Map(localMap);
+      for (const r of rows) if (r.dst && r.dst.trim() && r.dst.trim() !== r.src.trim()) m.set(r.src.trim(), r.dst.trim());
+      setTrMap(m.size ? m : null);
+      setShowTr(true);
       const quota = rows.some(r => r.state === 'quota');
       setBiDone(true);
       if (quota) toast('翻译额度用完，已翻 ' + rows.filter(r => r.dst).length + ' 行，明天可继续');
@@ -1018,7 +1064,7 @@ export default function Drawing({ toast }) {
 
           {view === 'img' && img && (
             <div className="card">
-              <div className="row wrap" style={{ marginBottom: 10 }}>
+            <div className="row wrap" style={{ marginBottom: 10 }}>
                 {[1, 1.5, 2, 3].map(z => (
                   <button key={z} className={'chip' + (zoom === z ? ' on' : '')} onClick={() => setZoom(z)}>{z}×</button>
                 ))}
@@ -1036,6 +1082,12 @@ export default function Drawing({ toast }) {
                   <button key={t.id} className={'chip' + (tool === t.id ? ' on' : '')} onClick={() => setTool(t.id)}>{t.label}</button>
                 ))}
               </div>
+              {trMap && (
+                <div className="row between" style={{ marginBottom: 8, alignItems: 'center' }}>
+                  <span className="small">图上叠中文译文（{trMap.size} 处）</span>
+                  <input type="checkbox" checked={showTr} style={{ width: 22, height: 22 }} onChange={e => setShowTr(e.target.checked)} />
+                </div>
+              )}
               {tool === 'region' && <div className="hint" style={{ marginBottom: 8 }}>在图上框住要识别的区域（如标题栏、重量表），松手即开始识别。</div>}
               <canvas ref={canvasRef} className="draw-canvas"
                 onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}
@@ -1082,7 +1134,7 @@ export default function Drawing({ toast }) {
 
           {view === 'report' && (
             <>
-              <div className="row wrap" style={{ marginBottom: 10 }}>
+            <div className="row wrap" style={{ marginBottom: 10 }}>
                 <button className="btn sm primary" onClick={copyReport}>复制完整报告</button>
                 <button className="btn sm ghost" onClick={() => setView('mark')}>去框选下一块</button>
               </div>
@@ -1279,7 +1331,7 @@ export default function Drawing({ toast }) {
               })}
 
               <div className="section-title">图上写了什么</div>
-              <div className="row wrap" style={{ marginBottom: 10 }}>
+            <div className="row wrap" style={{ marginBottom: 10 }}>
                 <button className="btn sm ghost" onClick={copyTSVAll}>复制全部（Excel）</button>
               </div>
               {cats.length === 0 && <div className="hint">还没识别出文字。</div>}
@@ -1310,7 +1362,7 @@ export default function Drawing({ toast }) {
 
           {view === 'trans' && (
             <div className="card">
-              <div className="row wrap" style={{ marginBottom: 10 }}>
+            <div className="row wrap" style={{ marginBottom: 10 }}>
                 <button className="btn sm primary" onClick={translateAll} disabled={busy || !items.length}>{busy ? '翻译中…' : '逐行翻译'}</button>
               </div>
               {!items.length && <div className="hint">先识别文字再翻译。</div>}
