@@ -238,7 +238,7 @@ export default function Drawing({ toast }) {
   }
 
   // 分块识别：整图切成 rows×cols，每块放大后单独识别，再合并
-  async function doOcrTiles(rows, cols) {
+  async function doOcrTiles(rowsIn, colsIn) {
     if (!img) { toast('先选一张图纸'); return; }
     const im0 = imgElRef.current;
     if (!im0) { toast('图片还没加载好，稍等再试'); return; }
@@ -249,6 +249,11 @@ export default function Drawing({ toast }) {
       const src = sourceCanvas(im0, rotate);
       const W = src.width || src.naturalWidth;
       const H = src.height || src.naturalHeight;
+      // 自动定块数：每块保持 ~1400px 原分辨率，绝不把图缩小后识别
+      const auto = !rowsIn || !colsIn;
+      const per = 1400;
+      const cols = auto ? Math.max(2, Math.min(6, Math.round(W / per))) : colsIn;
+      const rows = auto ? Math.max(2, Math.min(6, Math.round(H / per))) : rowsIn;
       const overlap = 0.14;
       const tw = W / cols, th = H / rows;
       const tileW = Math.min(W, tw * (1 + 2 * overlap));
@@ -265,7 +270,8 @@ export default function Drawing({ toast }) {
           const rx = Math.max(0, Math.min(W - tileW, c * tw - tileW * overlap / 2));
           const ry = Math.max(0, Math.min(H - tileH, r * th - tileH * overlap / 2));
           const cw = Math.min(tileW, W - rx), ch = Math.min(tileH, H - ry);
-          const scale = Math.max(1, Math.min(4, 2200 / Math.max(cw, ch)));
+          // 只放大不缩小：保证字不会被二次缩水
+          const scale = Math.max(1, Math.min(2.5, 2200 / Math.max(cw, ch)));
           const cv2 = document.createElement('canvas');
           cv2.width = Math.round(cw * scale); cv2.height = Math.round(ch * scale);
           const cx2 = cv2.getContext('2d');
@@ -295,7 +301,9 @@ export default function Drawing({ toast }) {
         }
       }
       const merged = dedupe(all);
-      setOcred({ lines: merged.map(m => m.text), words: merged, lineBoxes: merged, image: full, confidence: null });
+      const hs = merged.map(m => m.box ? (m.box.y1 - m.box.y0) : 0).filter(h => h > 0).sort((a, b) => a - b);
+      const medH = hs.length ? Math.round(hs[Math.floor(hs.length / 2)]) : 0;
+      setOcred({ lines: merged.map(m => m.text), words: merged, lineBoxes: merged, image: full, confidence: null, medH });
       setItems(annotate(merged));
       setStatus('');
       toast(merged.length ? '分块识别到 ' + merged.length + ' 条文字' : '没识别出文字，试着提高清晰度或改用取字区');
@@ -617,13 +625,14 @@ export default function Drawing({ toast }) {
         </label>
 
         <div className="row wrap" style={{ marginTop: 12 }}>
-          <button className="btn primary grow" onClick={() => doOcrTiles(3, 3)} disabled={busy || !img}>
-            {busy ? <><span className="spin" /> {status || '处理中'}</> : '分块识别整页'}
+          <button className="btn primary grow" onClick={() => doOcrTiles()} disabled={busy || !img}>
+            {busy ? <><span className="spin" /> {status || '处理中'}</> : '整页自动分块识别'}
           </button>
         </div>
         <div className="row wrap" style={{ marginTop: 8 }}>
           <button className="btn sm ghost" onClick={() => doOcrTiles(2, 2)} disabled={busy || !img}>2×2 快</button>
-          <button className="btn sm ghost" onClick={() => doOcrTiles(4, 4)} disabled={busy || !img}>4×4 更细</button>
+          <button className="btn sm ghost" onClick={() => doOcrTiles(4, 4)} disabled={busy || !img}>4×4 细</button>
+          <button className="btn sm ghost" onClick={() => doOcrTiles(6, 6)} disabled={busy || !img}>6×6 最细</button>
           <button className="btn sm plain" onClick={() => doOcr(true)} disabled={busy || !img}>整页（字大时用）</button>
         </div>
         {busy && pct > 0 && <div className="progress" style={{ marginTop: 10 }}><i style={{ width: pct + '%' }} /></div>}
@@ -846,7 +855,8 @@ export default function Drawing({ toast }) {
                   <div style={{ fontWeight: 700, color: 'var(--danger)', marginBottom: 6 }}>⚠ 识别到的可用文字太少</div>
                   <div className="small" style={{ lineHeight: 1.75 }}>
                     共 {report.stats.units} 条，其中 {report.stats.trusted} 条可信。
-                    纸质图纸请用「取字区」逐块框选识别；拍照时靠近、拍正、避免反光。
+                    {ocred && ocred.medH ? '实测字高约 ' + ocred.medH + 'px（低于 18px 基本读不准）。' : ''}
+                    <br />解法：① 用「分区拍摄」贴近拍局部，让文字占满画面；② 或让图纸出 300dpi 扫描件再导入；③ 或手工录入。
                   </div>
                 </div>
               )}
