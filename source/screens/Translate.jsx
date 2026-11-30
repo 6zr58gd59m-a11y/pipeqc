@@ -7,6 +7,7 @@ import { load, save, KEYS, copyText, shareText } from '../lib/store.js';
 import { useDictation } from '../lib/speech.js';
 import MicButton from '../components/Mic.jsx';
 import { PHRASE_GROUPS } from '../data/phrases.js';
+import { translateFile } from '../lib/imgtrans.js';
 
 const QUICK = [
   { label: '中 → 英', from: 'zh-CN', to: 'en' },
@@ -29,6 +30,37 @@ export default function Translate({ toast }) {
   const [history, setHistory] = useState(() => load(KEYS.history, []));
   const [favs, setFavs] = useState(() => load(KEYS.favs, []));
   const [usage, setUsage] = useState(getUsage());
+  // ── 图片翻译（放图进来直接出中文 + 叠好的译文图）──
+  const imgInputRef = useRef(null);
+  const [imgBusy, setImgBusy] = useState(false);
+  const [imgStatus, setImgStatus] = useState('');
+  const [imgPct, setImgPct] = useState(0);
+  const [overlay, setOverlay] = useState(null);
+  const [imgRows, setImgRows] = useState([]);
+
+  async function onImgPick(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    setImgBusy(true); setImgRows([]); setOverlay(null); setImgStatus('准备…'); setImgPct(3);
+    try {
+      const r = await translateFile(f, {
+        onStatus: m => setImgStatus(m),
+        onProgress: p => setImgPct(Math.round(p * 100))
+      });
+      setImgRows(r.rows || []);
+      setOverlay(r.overlay || null);
+      setImgStatus('');
+      const n = (r.rows || []).filter(x => x.dst).length;
+      toast(n ? '图片翻译完成：' + n + ' 处' : '没识别到可翻译的文字');
+    } catch (err) {
+      setImgStatus('');
+      toast(err.message || '图片翻译失败');
+    } finally {
+      setImgBusy(false); setImgPct(0);
+    }
+  }
+
   const [sheet, setSheet] = useState(null);
   const [pgroup, setPgroup] = useState('meet');
   const [big, setBig] = useState(false);
@@ -140,6 +172,49 @@ export default function Translate({ toast }) {
               onClick={() => { setFrom(q.from); setTo(q.to); }}>{q.label}</button>
           ))}
         </div>
+      </div>
+
+      {/* 图片 / PDF 翻译：放进来直接出中文 */}
+      <div className="card" style={{ marginTop: 12, borderColor: 'var(--accent)' }}>
+        <div className="row between">
+          <div>
+            <strong style={{ fontSize: 15 }}>🖼 图片 / PDF 翻译</strong>
+            <div className="small muted" style={{ marginTop: 2 }}>放一张图或 PDF，直接出中文（并叠在原图上）</div>
+          </div>
+          <span className="tag ok">不出手机</span>
+        </div>
+        <input ref={imgInputRef} type="file" accept="image/*,application/pdf" style={{ display: 'none' }} onChange={onImgPick} />
+        <div className="row wrap" style={{ marginTop: 12 }}>
+          <button className="btn primary grow" onClick={() => imgInputRef.current && imgInputRef.current.click()} disabled={imgBusy}>
+            {imgBusy ? <><span className="spin" /> {imgStatus || '处理中'}</> : '📷 拍照 / 选图 / 导入 PDF'}
+          </button>
+        </div>
+        {imgBusy && imgPct > 0 && <div className="progress" style={{ marginTop: 10 }}><i style={{ width: imgPct + '%' }} /></div>}
+
+        {overlay && (
+          <div style={{ marginTop: 12 }}>
+            <div className="small muted" style={{ marginBottom: 6 }}>译文图（中文已叠在原位置）</div>
+            <img src={overlay} alt="译文图" style={{ width: '100%', borderRadius: 8, border: '1px solid var(--line)' }} />
+            <div className="row wrap" style={{ marginTop: 8 }}>
+              <a className="btn sm ghost" href={overlay} download="translated.jpg">保存译文图</a>
+            </div>
+          </div>
+        )}
+
+        {imgRows.length > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <div className="small muted" style={{ marginBottom: 6 }}>双语对照（{imgRows.filter(r => r.dst).length}/{imgRows.length}）</div>
+            {imgRows.map((r, i) => (
+              <div key={i} style={{ padding: '7px 0', borderBottom: i < imgRows.length - 1 ? '0.5px solid var(--line)' : 'none' }}>
+                <div className="mono small" style={{ color: 'var(--muted)', wordBreak: 'break-word' }}>{r.src}</div>
+                <div className="small" style={{ marginTop: 2 }}>{r.dst || (r.state === 'quota' ? '（额度用完）' : '—')}</div>
+              </div>
+            ))}
+            <div className="row wrap" style={{ marginTop: 10 }}>
+              <button className="btn sm ghost" onClick={() => copyText(imgRows.map(r => r.src + '\n→ ' + r.dst).join('\n\n')).then(ok => toast(ok ? '已复制双语' : '复制失败'))}>复制双语</button>
+            </div>
+          </div>
+        )}
       </div>
 
       <textarea ref={taRef} className="textarea" rows={5}

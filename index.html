@@ -616,6 +616,7 @@ var _storejs = require('../lib/store.js');
 var _speechjs = require('../lib/speech.js');
 var _Micjsx = require('../components/Mic.jsx'); var _Micjsx2 = _interopRequireDefault(_Micjsx);
 var _phrasesjs = require('../data/phrases.js');
+var _imgtransjs = require('../lib/imgtrans.js');
 
 const QUICK = [
   { label: '中 → 英', from: 'zh-CN', to: 'en' },
@@ -638,6 +639,37 @@ const QUICK = [
   const [history, setHistory] = _react.useState.call(void 0, () => _storejs.load.call(void 0, _storejs.KEYS.history, []));
   const [favs, setFavs] = _react.useState.call(void 0, () => _storejs.load.call(void 0, _storejs.KEYS.favs, []));
   const [usage, setUsage] = _react.useState.call(void 0, _translatejs.getUsage.call(void 0, ));
+  // ── 图片翻译（放图进来直接出中文 + 叠好的译文图）──
+  const imgInputRef = _react.useRef.call(void 0, null);
+  const [imgBusy, setImgBusy] = _react.useState.call(void 0, false);
+  const [imgStatus, setImgStatus] = _react.useState.call(void 0, '');
+  const [imgPct, setImgPct] = _react.useState.call(void 0, 0);
+  const [overlay, setOverlay] = _react.useState.call(void 0, null);
+  const [imgRows, setImgRows] = _react.useState.call(void 0, []);
+
+  async function onImgPick(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    setImgBusy(true); setImgRows([]); setOverlay(null); setImgStatus('准备…'); setImgPct(3);
+    try {
+      const r = await _imgtransjs.translateFile.call(void 0, f, {
+        onStatus: m => setImgStatus(m),
+        onProgress: p => setImgPct(Math.round(p * 100))
+      });
+      setImgRows(r.rows || []);
+      setOverlay(r.overlay || null);
+      setImgStatus('');
+      const n = (r.rows || []).filter(x => x.dst).length;
+      toast(n ? '图片翻译完成：' + n + ' 处' : '没识别到可翻译的文字');
+    } catch (err) {
+      setImgStatus('');
+      toast(err.message || '图片翻译失败');
+    } finally {
+      setImgBusy(false); setImgPct(0);
+    }
+  }
+
   const [sheet, setSheet] = _react.useState.call(void 0, null);
   const [pgroup, setPgroup] = _react.useState.call(void 0, 'meet');
   const [big, setBig] = _react.useState.call(void 0, false);
@@ -748,6 +780,49 @@ const QUICK = [
             React.createElement('button', { key: q.label, className: 'chip' + (from === q.from && to === q.to ? ' on' : ''),
               onClick: () => { setFrom(q.from); setTo(q.to); },}, q.label)
           ))
+        )
+      )
+
+      /* 图片 / PDF 翻译：放进来直接出中文 */
+      , React.createElement('div', { className: "card", style: { marginTop: 12, borderColor: 'var(--accent)' },}
+        , React.createElement('div', { className: "row between" ,}
+          , React.createElement('div', null
+            , React.createElement('strong', { style: { fontSize: 15 },}, "🖼 图片 / PDF 翻译"    )
+            , React.createElement('div', { className: "small muted" , style: { marginTop: 2 },}, "放一张图或 PDF，直接出中文（并叠在原图上）" )
+          )
+          , React.createElement('span', { className: "tag ok" ,}, "不出手机")
+        )
+        , React.createElement('input', { ref: imgInputRef, type: "file", accept: "image/*,application/pdf", style: { display: 'none' }, onChange: onImgPick,} )
+        , React.createElement('div', { className: "row wrap" , style: { marginTop: 12 },}
+          , React.createElement('button', { className: "btn primary grow"  , onClick: () => imgInputRef.current && imgInputRef.current.click(), disabled: imgBusy,}
+            , imgBusy ? React.createElement(React.Fragment, null, React.createElement('span', { className: "spin",} ), " " , imgStatus || '处理中') : '📷 拍照 / 选图 / 导入 PDF'
+          )
+        )
+        , imgBusy && imgPct > 0 && React.createElement('div', { className: "progress", style: { marginTop: 10 },}, React.createElement('i', { style: { width: imgPct + '%' },} ))
+
+        , overlay && (
+          React.createElement('div', { style: { marginTop: 12 },}
+            , React.createElement('div', { className: "small muted" , style: { marginBottom: 6 },}, "译文图（中文已叠在原位置）")
+            , React.createElement('img', { src: overlay, alt: "译文图", style: { width: '100%', borderRadius: 8, border: '1px solid var(--line)' },} )
+            , React.createElement('div', { className: "row wrap" , style: { marginTop: 8 },}
+              , React.createElement('a', { className: "btn sm ghost"  , href: overlay, download: "translated.jpg",}, "保存译文图")
+            )
+          )
+        )
+
+        , imgRows.length > 0 && (
+          React.createElement('div', { style: { marginTop: 12 },}
+            , React.createElement('div', { className: "small muted" , style: { marginBottom: 6 },}, "双语对照（", imgRows.filter(r => r.dst).length, "/", imgRows.length, "）")
+            , imgRows.map((r, i) => (
+              React.createElement('div', { key: i, style: { padding: '7px 0', borderBottom: i < imgRows.length - 1 ? '0.5px solid var(--line)' : 'none' },}
+                , React.createElement('div', { className: "mono small" , style: { color: 'var(--muted)', wordBreak: 'break-word' },}, r.src)
+                , React.createElement('div', { className: "small", style: { marginTop: 2 },}, r.dst || (r.state === 'quota' ? '（额度用完）' : '—'))
+              )
+            ))
+            , React.createElement('div', { className: "row wrap" , style: { marginTop: 10 },}
+              , React.createElement('button', { className: "btn sm ghost"  , onClick: () => _storejs.copyText.call(void 0, imgRows.map(r => r.src + '\n→ ' + r.dst).join('\n\n')).then(ok => toast(ok ? '已复制双语' : '复制失败')),}, "复制双语")
+            )
+          )
         )
       )
 
@@ -910,7 +985,7 @@ function SettingsSheet({ onClose, toast }) {
   );
 }
 
-}, map: {"../lib/translate.js":"lib/translate.js","../lib/store.js":"lib/store.js","../lib/speech.js":"lib/speech.js","../components/Mic.jsx":"components/Mic.jsx","../data/phrases.js":"data/phrases.js"} };
+}, map: {"../lib/translate.js":"lib/translate.js","../lib/store.js":"lib/store.js","../lib/speech.js":"lib/speech.js","../components/Mic.jsx":"components/Mic.jsx","../data/phrases.js":"data/phrases.js","../lib/imgtrans.js":"lib/imgtrans.js"} };
 __mods["lib/translate.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _storejs = require('./store.js');
 var _glossaryjs = require('../data/glossary.js');
 
@@ -1873,6 +1948,619 @@ __mods["data/phrases.js"] = { fn: function(module, exports, require){ var React 
     ]
   }
 ]; exports.PHRASE_GROUPS = PHRASE_GROUPS;
+
+}, map: {} };
+__mods["lib/imgtrans.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 图片翻译：图 → PP-OCR 识别 → 术语库优先 + 在线翻译 → 返回双语行 + 叠图
+var _ppocrjs = require('./ppocr.js');
+var _glossaryjs = require('../data/glossary.js');
+var _translatejs = require('./translate.js');
+var _pdfinjs = require('./pdfin.js');
+
+// 图纸/焊接常见整句术语（机器翻译会翻错，必须优先本地替换）
+const PHRASES = [
+  ['FIXED SUPPORT RING', '固定支撑环'],
+  ['SLIDING SUPPORT RING', '滑动支撑环'],
+  ['SUPPORT RING', '支撑环'],
+  ['DOUBLING PLATE', '覆板'],
+  ['DOUBLING', '覆板'],
+  ['VACUUM RING', '真空环'],
+  ['SHELL', '壳体'],
+  ['LOOKING FORE', '视向'],
+  ['LOOKING FORE', '视向'],
+  ['DETAIL', '详图'],
+  ['SECTION', '剖面'],
+  ['TOTAL', '合计'],
+  ['PAGE', '页码'],
+  ['BRACKET', '筋板'],
+  ['STOPPER', '挡板'],
+  ['FLANGE', '法兰'],
+  ['WELD', '焊缝'],
+  ['SHELL COURSE', '筒节'],
+  ['NO SCALLOPS', '不得有凹口'],
+  ['FULL PENETRATION', '全熔透'],
+  ['BACKING', '背面衬垫'],
+  ['PREHEATING', '预热'],
+  ['INTERPASS', '层间'],
+  ['SHIELDING GAS', '保护气体'],
+  ['BASE MATERIAL', '母材'],
+  ['THICKNESS', '厚度'],
+  ['JOINT TYPE', '接头型式'],
+  ['REVISION', '版次'],
+  ['MANUFACTURER', '制造商'],
+  ['WELDING PROCEDURE SPECIFICATION', '焊接工艺规程'],
+  ['WELDING PROCEDURE', '焊接工艺'],
+  ['SPECIFICATION', '规范'],
+  ['QUALIFICATION', '评定'],
+  ['POSITION', '位置'],
+  ['LAYER', '层道']
+].sort((a, b) => b[0].length - a[0].length);
+
+function phraseFirst(text) {
+  let out = String(text || '');
+  let hit = false;
+  for (const [en, zh] of PHRASES) {
+    const re = new RegExp('(^|[^A-Za-z])' + en.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=[^A-Za-z]|$)', 'gi');
+    if (re.test(out)) { out = out.replace(re, (m, p1) => p1 + zh); hit = true; }
+  }
+  return hit ? out.replace(/\s{2,}/g, ' ').trim() : null;
+}
+
+function glossaryFirst(text) {
+  try {
+    const r = _glossaryjs.glossaryTranslate.call(void 0, text, 'en2zh');
+    if (r && r.text && r.text.trim() && r.text.trim() !== String(text).trim() && (r.hits || []).length) {
+      return r.text.trim();
+    }
+  } catch (e) {}
+  return null;
+}
+
+// 把译文画到图上，返回 dataURL
+ function drawOverlay(img, items, trMap, maxW = 1600) {
+  const ratio = Math.min(1, maxW / img.naturalWidth);
+  const w = Math.round(img.naturalWidth * ratio);
+  const h = Math.round(img.naturalHeight * ratio);
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, w, h);
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(img, 0, 0, w, h);
+  for (const it of items) {
+    if (!it.box) continue;
+    const tr = trMap.get((it.text || '').trim());
+    if (!tr) continue;
+    const bx = it.box.x0 * ratio, by = it.box.y0 * ratio;
+    const bw = Math.max(8, (it.box.x1 - it.box.x0) * ratio);
+    const bh = Math.max(8, (it.box.y1 - it.box.y0) * ratio);
+    x.fillStyle = 'rgba(255,255,255,0.95)';
+    x.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+    let fs = Math.max(8, Math.round(bh * 0.8));
+    x.font = fs + 'px -apple-system, "PingFang SC", system-ui';
+    while (fs > 7 && x.measureText(tr).width > bw) {
+      fs -= 1;
+      x.font = fs + 'px -apple-system, "PingFang SC", system-ui';
+    }
+    x.fillStyle = '#0B4FA8';
+    x.fillText(tr, bx, by + bh * 0.78);
+  }
+  return c.toDataURL('image/jpeg', 0.9);
+} exports.drawOverlay = drawOverlay;
+
+ async function translateFile(file, hooks = {}) {
+  const isPdf = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name || '');
+  let source;
+  if (isPdf) {
+    if (hooks.onStatus) hooks.onStatus('读取 PDF…');
+    const buf = await file.arrayBuffer();
+    const res = await _pdfinjs.readPdf.call(void 0, buf, { targetW: 2400 });
+    if (res.mode === 'text') {
+      // 矢量 PDF：直接有文字层，跳过识别
+      const units = res.units;
+      const { rows, trMap } = await translateUnits(units, hooks);
+      return { mode: 'text', items: units, rows, trMap, overlay: null, lines: res.lines };
+    }
+    source = res.dataUrl;
+  } else {
+    source = await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.onerror = () => rej(new Error('读取图片失败'));
+      fr.readAsDataURL(file);
+    });
+  }
+
+  const img = await new Promise((res, rej) => {
+    const i2 = new Image();
+    i2.onload = () => res(i2); i2.onerror = () => rej(new Error('图片读取失败'));
+    i2.src = source;
+  });
+
+  const MAXS = 2400;
+  const r = Math.min(1, MAXS / Math.max(img.naturalWidth, img.naturalHeight));
+  const cw = Math.round(img.naturalWidth * r), ch = Math.round(img.naturalHeight * r);
+  const cv = document.createElement('canvas');
+  cv.width = cw; cv.height = ch;
+  const cx = cv.getContext('2d');
+  cx.fillStyle = '#fff'; cx.fillRect(0, 0, cw, ch);
+  cx.imageSmoothingQuality = 'high';
+  cx.drawImage(img, 0, 0, cw, ch);
+
+  const res = await _ppocrjs.runPpOcr.call(void 0, cv, {
+    onStatus: hooks.onStatus,
+    onProgress: p => hooks.onProgress && hooks.onProgress(0.1 + p * 0.6)
+  });
+  const k = img.naturalWidth / cw;
+  const items = res.items.map(it => ({
+    text: it.text, conf: it.conf,
+    box: { x0: it.box.x0 * k, y0: it.box.y0 * k, x1: it.box.x1 * k, y1: it.box.y1 * k }
+  }));
+
+  const { rows, trMap } = await translateUnits(items, hooks);
+  if (hooks.onStatus) hooks.onStatus('正在生成译文图…');
+  const overlay = drawOverlay(img, items, trMap);
+  return { mode: 'image', items, rows, trMap, overlay, image: source };
+} exports.translateFile = translateFile;
+
+async function translateUnits(items, hooks) {
+  const seen = new Set();
+  const list = [];
+  for (const it of items) {
+    const t = (it.text || '').trim();
+    if (!t || seen.has(t)) continue;
+    seen.add(t);
+    list.push(t);
+    if (list.length >= 60) break;
+  }
+  const trMap = new Map();
+  const pending = [];
+  for (const t of list) {
+    const ph = phraseFirst(t);
+    if (ph) { trMap.set(t, ph); continue; }
+    const g = glossaryFirst(t);
+    if (g) trMap.set(t, g);
+    else pending.push(t);
+  }
+  let apiRows = [];
+  if (pending.length) {
+    if (hooks.onStatus) hooks.onStatus('翻译 ' + pending.length + ' 行…');
+    apiRows = await _translatejs.translateLines.call(void 0, pending, 'en', 'zh-CN', {
+      limit: 60, gap: 110,
+      onProgress: (p, i, total) => hooks.onProgress && hooks.onProgress(0.7 + (i / Math.max(1, total)) * 0.28)
+    });
+    for (const r of apiRows) {
+      if (r.dst && r.dst.trim() && r.dst.trim() !== r.src.trim()) trMap.set(r.src.trim(), r.dst.trim());
+    }
+  }
+  const rows = list.map(t => ({
+    src: t,
+    dst: trMap.get(t) || '',
+    state: trMap.get(t) ? 'ok' : (apiRows.find(r => r.src === t) || {}).state || 'skip'
+  }));
+  return { rows, trMap };
+}
+
+}, map: {"./ppocr.js":"lib/ppocr.js","../data/glossary.js":"data/glossary.js","./translate.js":"lib/translate.js","./pdfin.js":"lib/pdfin.js"} };
+__mods["lib/ppocr.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// PP-OCR（PaddleOCR 的 ONNX 版本）：深度学习 OCR，识别率远高于 tesseract
+// 模型来自 ModelScope 的 RapidAI/RapidOCR（en 检测 + en 识别），全程本地运行。
+const ORT_CDN = [
+  'https://fastly.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js',
+  'https://unpkg.com/onnxruntime-web@1.19.2/dist/ort.min.js'
+];
+const BASE = 'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/master/';
+const DET = 'onnx/PP-OCRv4/det/en_PP-OCRv3_det_mobile.onnx';
+const REC = 'onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx';
+const DICT = 'paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile/en_dict.txt';
+
+let ortReady = null;
+let sessions = null;
+let dict = null;
+
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = src; s.async = true;
+    s.onload = () => res(); s.onerror = () => rej(new Error('ORT 加载失败'));
+    document.head.appendChild(s);
+  });
+}
+
+async function ensureOrt() {
+  if (ortReady) return ortReady;
+  ortReady = (async () => {
+    for (const url of ORT_CDN) {
+      try {
+        await loadScript(url);
+        if (window.ort) break;
+      } catch (e) { /* next */ }
+    }
+    if (!window.ort) throw new Error('ONNX Runtime 加载失败，检查网络');
+    const ort = window.ort;
+    ort.env.wasm.wasmPaths = 'https://fastly.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
+    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.simd = true;
+    return ort;
+  })();
+  return ortReady;
+}
+
+async function fetchBuf(path) {
+  const r = await fetch(BASE + path.split('/').map(encodeURIComponent).join('/'));
+  if (!r.ok) throw new Error('模型下载失败 ' + r.status);
+  return new Uint8Array(await r.arrayBuffer());
+}
+
+ async function ensureModels(onProgress) {
+  if (sessions) return sessions;
+  const ort = await ensureOrt();
+  if (onProgress) onProgress('下载检测模型（2.3MB）…');
+  const detBuf = await fetchBuf(DET);
+  if (onProgress) onProgress('下载识别模型（7.3MB）…');
+  const recBuf = await fetchBuf(REC);
+  if (onProgress) onProgress('下载字库…');
+  let d = '';
+  try { d = await (await fetch(BASE + DICT.split('/').map(encodeURIComponent).join('/'))).text(); } catch (e) { d = ''; }
+  {
+    const raw = d.split(/\r?\n/);
+    // 去掉文件末尾的空行（会整体错位一格）
+    while (raw.length && raw[raw.length - 1] === '') raw.pop();
+    // 纯空白项一律当空格
+    dict = raw.map(x => (x === '' || /^\s+$/.test(x)) ? ' ' : x.replace(/^"|"$/g, ''));
+  }
+  if (onProgress) onProgress('初始化模型…');
+  const det = await ort.InferenceSession.create(detBuf, { executionProviders: ['wasm'] });
+  const rec = await ort.InferenceSession.create(recBuf, { executionProviders: ['wasm'] });
+  sessions = { ort, det, rec };
+  return sessions;
+} exports.ensureModels = ensureModels;
+
+
+// ── 释疑后处理：PP-OCR 的 en 模型常丢空格、混淆 I/L/T ──
+// 用「术语库 + 图纸常用词」把去空格串还原成带空格的正确写法
+var _glossaryjs = require('../data/glossary.js');
+
+const DRAWING_WORDS = [
+  'FIXED SUPPORT RING','SLIDING SUPPORT RING','VACUUM RING','DOUBLING PLATE','SHELL','DETAIL',
+  'SECTION','LOOKING FORE','TOTAL','PAGE','FLANGE','ELBOW','TEE','REDUCER','GASKET','BOLT','NUT',
+  'WELD','PIPE','PLATE','BRACKET','STOPPER','ACC','NOTE','SCALE','REV','PROJECT','TITLE','DRAWING',
+  'MATERIAL','THICKNESS','RADIUS','ANGLE','LENGTH','WIDTH','HEIGHT','SURFACE','FINISH','TOLERANCE'
+];
+
+let _vocab = null;
+function vocab() {
+  if (_vocab) return _vocab;
+  const m = new Map();
+  const add = (t) => {
+    const clean = String(t || '').toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim();
+    if (clean.length >= 3) {
+      const key = clean.replace(/\s+/g, '');
+      if (key.length >= 3 && !m.has(key)) m.set(key, clean);
+    }
+  };
+  for (const t of _glossaryjs.TERMS) { add(t.e); add(t.a); }
+  for (const w of DRAWING_WORDS) add(w);
+  _vocab = m;
+  return m;
+}
+
+// 编辑距离（只算替换/插入/删除，长度差 ≤2 时足够）
+function editDist(a, b) {
+  const n = a.length, m = b.length;
+  if (Math.abs(n - m) > 2) return 99;
+  const dp = new Array(m + 1);
+  for (let j = 0; j <= m; j++) dp[j] = j;
+  for (let i = 1; i <= n; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= m; j++) {
+      const tmp = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return dp[m];
+}
+
+// 把粘连的整行拆回带空格的形式
+ function respace(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return raw;
+  if (/\s/.test(raw)) return raw.replace(/\s{2,}/g, ' ').trim();
+  const key = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (key.length < 4) return raw;
+  const V = vocab();
+  if (V.has(key)) return V.get(key);
+  // 贪心拆词：从长到短匹配词库里的词
+  const byLen = Array.from(V.keys()).sort((a, b) => b.length - a.length);
+  let i = 0; const out = [];
+  while (i < key.length) {
+    let hit = null, hitScore = 1e9;
+    for (const w of byLen) {
+      if (w.length > key.length - i) continue;
+      const seg = key.substr(i, w.length);
+      const d = w.length >= 5 ? editDist(seg, w) : (seg === w ? 0 : 99);
+      const tol = w.length >= 9 ? 2 : (w.length >= 6 ? 1 : 0);
+      if (d <= tol && d < hitScore) { hit = w; hitScore = d; }
+    }
+    if (hit) { out.push(V.get(hit)); i += hit.length; }
+    else {
+      // 落单字符累积成一段
+      let j = i;
+      while (j < key.length) {
+        let ok = false;
+        for (const w of byLen) { if (w.length >= 3 && w.length <= key.length - j && key.startsWith(w, j)) { ok = true; break; } }
+        if (ok) break;
+        j++;
+      }
+      out.push(key.slice(i, j));
+      i = j;
+    }
+  }
+  return out.join(' ').replace(/\s{2,}/g, ' ').trim();
+} exports.respace = respace;
+
+// ── 图像 → NCHW Float32（PP-OCR 归一化）──
+function toTensor(ort, canvas, mean, std, scale) {
+  const w = canvas.width, h = canvas.height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const d = ctx.getImageData(0, 0, w, h).data;
+  const f = new Float32Array(3 * w * h);
+  const m = mean || [0.485, 0.456, 0.406];
+  const s = std || [0.229, 0.224, 0.225];
+  const k = scale == null ? 1 / 255 : scale;
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    f[p] = (d[i] * k - m[0]) / s[0];
+    f[w * h + p] = (d[i + 1] * k - m[1]) / s[1];
+    f[2 * w * h + p] = (d[i + 2] * k - m[2]) / s[2];
+  }
+  return new ort.Tensor('float32', f, [1, 3, h, w]);
+}
+
+// ── 连通域找文本框（DB 概率图 → 框）──
+function boxesFromProb(prob, w, h, thr) {
+  const bin = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) bin[i] = prob[i] > thr ? 1 : 0;
+  const seen = new Uint8Array(w * h);
+  const boxes = [];
+  const stack = new Int32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    if (!bin[i] || seen[i]) continue;
+    let sp = 0; stack[sp++] = i; seen[i] = 1;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1, cnt = 0;
+    while (sp) {
+      const p = stack[--sp];
+      const x = p % w, y = (p / w) | 0;
+      cnt++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (x > 0 && bin[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; stack[sp++] = p - 1; }
+      if (x < w - 1 && bin[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; stack[sp++] = p + 1; }
+      if (y > 0 && bin[p - w] && !seen[p - w]) { seen[p - w] = 1; stack[sp++] = p - w; }
+      if (y < h - 1 && bin[p + w] && !seen[p + w]) { seen[p + w] = 1; stack[sp++] = p + w; }
+    }
+    if (cnt < 12) continue;
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    if (bw < 4 || bh < 6) continue;
+    if (bw > w * 0.95 && bh > h * 0.95) continue;
+    boxes.push({ x0, y0, x1, y1 });
+  }
+  return boxes;
+}
+
+// ── 检测 ──
+ async function detect(canvas, onProgress) {
+  const { ort, det } = await ensureModels(onProgress);
+  const MAXS = 960;
+  const ratio = Math.min(1, MAXS / Math.max(canvas.width, canvas.height));
+  const w = Math.max(32, Math.round(canvas.width * ratio / 32) * 32);
+  const h = Math.max(32, Math.round(canvas.height * ratio / 32) * 32);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.getContext('2d').drawImage(canvas, 0, 0, w, h);
+  const t = toTensor(ort, c);
+  const feeds = {};
+  const name = det.inputNames ? det.inputNames[0] : 'x';
+  feeds[name] = t;
+  const out = await det.run(feeds);
+  const key = det.outputNames ? det.outputNames[0] : Object.keys(out)[0];
+  const o = out[key];
+  const dims = o.dims;                    // [1,1,H,W]
+  const pw = dims[dims.length - 1], ph = dims[dims.length - 2];
+  const prob = o.data;
+  const boxes = boxesFromProb(prob, pw, ph, 0.3);
+  // 映射回原图坐标并外扩
+  const sx = canvas.width / pw, sy = canvas.height / ph;
+  return boxes.map(b => {
+    const mx = (b.x1 - b.x0) * 0.06 * sx, my = (b.y1 - b.y0) * 0.10 * sy;
+    return {
+      x0: Math.max(0, b.x0 * sx - mx), y0: Math.max(0, b.y0 * sy - my),
+      x1: Math.min(canvas.width, (b.x1 + 1) * sx + mx), y1: Math.min(canvas.height, (b.y1 + 1) * sy + my)
+    };
+  });
+} exports.detect = detect;
+
+// ── 识别单行 ──
+async function recognizeBox(canvas, box) {
+  const { ort, rec } = sessions;
+  const w0 = box.x1 - box.x0, h0 = box.y1 - box.y0;
+  const H = 48, W = Math.max(16, Math.min(320, Math.round(H * (w0 / Math.max(1, h0)))));
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+  x.drawImage(canvas, box.x0, box.y0, w0, h0, 0, 0, W, H);
+  const t = toTensor(ort, c, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]);
+  const feeds = {}; feeds[rec.inputNames ? rec.inputNames[0] : 'x'] = t;
+  const out = await rec.run(feeds);
+  const key = rec.outputNames ? rec.outputNames[0] : Object.keys(out)[0];
+  const o = out[key];
+  const dims = o.dims;                  // [1, T, C]
+  const T = dims[1], C = dims[2];
+  const data = o.data;
+  let prev = -1, text = '', score = 0, n = 0;
+  for (let t = 0; t < T; t++) {
+    let best = 0, bestI = 0;
+    for (let ci = 0; ci < C; ci++) {
+      const v = data[t * C + ci];
+      if (v > best) { best = v; bestI = ci; }
+    }
+    if (bestI !== 0 && bestI !== prev) {
+      const ch = dict && dict[bestI - 1] != null ? dict[bestI - 1] : '';
+      if (ch) { text += ch; score += best; n++; }
+    }
+    prev = bestI;
+  }
+  const clean = respace(text);
+  return { text: clean, conf: n ? score / n : 0 };
+}
+
+ async function recognize(canvas, boxes, onProgress) {
+  const res = [];
+  for (let i = 0; i < boxes.length; i++) {
+    if (onProgress) onProgress(i, boxes.length);
+    try {
+      const r = await recognizeBox(canvas, boxes[i]);
+      if (r.text) res.push({ text: r.text, conf: Math.round(r.conf * 100), box: boxes[i] });
+    } catch (e) { /* 跳过 */ }
+  }
+  return res;
+} exports.recognize = recognize;
+
+ async function runPpOcr(canvas, hooks = {}) {
+  await ensureModels(hooks.onStatus);
+  if (hooks.onStatus) hooks.onStatus('检测文字区域…');
+  const boxes = await detect(canvas, hooks.onStatus);
+  if (!boxes.length) return { boxes: [], items: [] };
+  if (hooks.onStatus) hooks.onStatus('识别 ' + boxes.length + ' 个文字块…');
+  const items = await recognize(canvas, boxes, (i, n) => {
+    if (hooks.onProgress) hooks.onProgress(i / Math.max(1, n));
+  });
+  return { boxes, items };
+} exports.runPpOcr = runPpOcr;
+
+}, map: {"../data/glossary.js":"data/glossary.js"} };
+__mods["lib/pdfin.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// PDF 导入：优先抽取文字层（矢量 PDF，100% 准确）；扫描版 PDF 渲染成高清图再识别
+
+let pdfjsPromise = null;
+const BASES = [
+  'https://fastly.jsdelivr.net/npm/pdfjs-dist@3.11.174',
+  'https://unpkg.com/pdfjs-dist@3.11.174'
+];
+
+function loadScript(src) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = src; s.async = true;
+    s.onload = () => res(); s.onerror = () => rej(new Error('load fail'));
+    document.head.appendChild(s);
+  });
+}
+
+async function loadPdfJs() {
+  if (pdfjsPromise) return pdfjsPromise;
+  pdfjsPromise = (async () => {
+    if (window.pdfjsLib && window.pdfjsLib.getDocument) return window.pdfjsLib;
+    for (const base of BASES) {
+      try {
+        await loadScript(base + '/build/pdf.min.js');
+        if (window.pdfjsLib && window.pdfjsLib.getDocument) {
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = base + '/build/pdf.worker.min.js';
+          return window.pdfjsLib;
+        }
+      } catch (e) { /* 换下一个源 */ }
+    }
+    pdfjsPromise = null;
+    throw new Error('PDF 组件加载失败，检查网络后重试');
+  })();
+  return pdfjsPromise;
+}
+
+ async function readPdf(arrayBuffer, opts = {}) {
+  const pdfjs = await loadPdfJs();
+  const doc = await pdfjs.getDocument({ data: arrayBuffer, isEvalSupported: false }).promise;
+  const pageNo = Math.min(Math.max(1, opts.page || 1), doc.numPages);
+  const page = await doc.getPage(pageNo);
+  const vp = page.getViewport({ scale: 1 });
+
+  // ① 先抽文字层
+  let textItems = [];
+  try {
+    const tc = await page.getTextContent();
+    textItems = (tc.items || []).filter(it => (it.str || '').trim());
+  } catch (e) { textItems = []; }
+
+  if (textItems.length > 12) {
+    // 有矢量文字：直接按坐标还原成行
+    const rows = [];
+    for (const it of textItems) {
+      const tr = it.transform || [1, 0, 0, 1, 0, 0];
+      const x = tr[4], y = tr[5];
+      const h = Math.abs(tr[3]) || (it.height || 10);
+      let best = null;
+      for (const r of rows) {
+        if (Math.abs(r.y - y) < Math.max(r.h, h) * 0.6) { best = r; break; }
+      }
+      if (!best) { best = { y, h, parts: [] }; rows.push(best); }
+      best.parts.push({ x, w: it.width || 0, s: it.str, h });
+      best.h = Math.max(best.h, h);
+    }
+    // PDF 坐标 y 向上 → 画布 y 向下
+    const units = rows
+      .sort((a, b) => b.y - a.y)
+      .map(r => {
+        r.parts.sort((a, b) => a.x - b.x);
+        const text = r.parts.map(p => p.s).join(' ').replace(/\s+/g, ' ').trim();
+        const x0 = Math.min(...r.parts.map(p => p.x));
+        const x1 = Math.max(...r.parts.map(p => p.x + p.w));
+        const top = vp.height - r.y - r.h;
+        return {
+          text, conf: 99,
+          box: { x0, y0: top, x1, y1: top + r.h * 1.3 }
+        };
+      })
+      .filter(u => u.text && /[A-Za-z0-9\u4e00-\u9fff]{2}/.test(u.text));
+
+    return {
+      mode: 'text',
+      units,
+      lines: units.map(u => u.text),
+      image: { width: vp.width, height: vp.height, origW: vp.width, origH: vp.height },
+      numPages: doc.numPages,
+      pageNo
+    };
+  }
+
+  // ② 扫描版 PDF：渲染成图（尺寸受控，避免阻塞主线程）
+  // 渲染上限取「原生宽度」与 2400 的较小值：再大 iOS 主线程会卡死
+  let imgsW = 0;
+  try {
+    const ops = await page.getOperatorList();
+    const OPS = pdfjs.OPS;
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const fn = ops.fnArray[i];
+      if (fn === OPS.paintImageXObject || fn === OPS.paintJpegXObject) {
+        const id = ops.argsArray[i][0];
+        const ob = await new Promise(r => { try { page.objs.get(id, r); } catch (e) { r(null); } });
+        if (ob && ob.width) { imgsW = ob.width; break; }
+      }
+    }
+  } catch (e) { imgsW = 0; }
+  const cap = opts.targetW || 2400;
+  const targetW = imgsW && imgsW < cap ? imgsW : cap;
+  const scale = Math.min(6, Math.max(1, targetW / vp.width));
+  const vp2 = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(vp2.width);
+  canvas.height = Math.round(vp2.height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport: vp2 }).promise;
+  return {
+    mode: 'image',
+    dataUrl: canvas.toDataURL('image/png'),
+    width: canvas.width, height: canvas.height,
+    numPages: doc.numPages,
+    pageNo
+  };
+} exports.readPdf = readPdf;
 
 }, map: {} };
 __mods["screens/Minutes.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true}); function _interopRequireDefault(obj) { return obj && obj.__esModule ? obj : { default: obj }; }var _react = require('react');
@@ -6069,428 +6757,6 @@ function overlapY(a, b) {
 } exports.wpsSummary = wpsSummary;
 
 }, map: {} };
-__mods["lib/pdfin.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// PDF 导入：优先抽取文字层（矢量 PDF，100% 准确）；扫描版 PDF 渲染成高清图再识别
-
-let pdfjsPromise = null;
-const BASES = [
-  'https://fastly.jsdelivr.net/npm/pdfjs-dist@3.11.174',
-  'https://unpkg.com/pdfjs-dist@3.11.174'
-];
-
-function loadScript(src) {
-  return new Promise((res, rej) => {
-    const s = document.createElement('script');
-    s.src = src; s.async = true;
-    s.onload = () => res(); s.onerror = () => rej(new Error('load fail'));
-    document.head.appendChild(s);
-  });
-}
-
-async function loadPdfJs() {
-  if (pdfjsPromise) return pdfjsPromise;
-  pdfjsPromise = (async () => {
-    if (window.pdfjsLib && window.pdfjsLib.getDocument) return window.pdfjsLib;
-    for (const base of BASES) {
-      try {
-        await loadScript(base + '/build/pdf.min.js');
-        if (window.pdfjsLib && window.pdfjsLib.getDocument) {
-          window.pdfjsLib.GlobalWorkerOptions.workerSrc = base + '/build/pdf.worker.min.js';
-          return window.pdfjsLib;
-        }
-      } catch (e) { /* 换下一个源 */ }
-    }
-    pdfjsPromise = null;
-    throw new Error('PDF 组件加载失败，检查网络后重试');
-  })();
-  return pdfjsPromise;
-}
-
- async function readPdf(arrayBuffer, opts = {}) {
-  const pdfjs = await loadPdfJs();
-  const doc = await pdfjs.getDocument({ data: arrayBuffer, isEvalSupported: false }).promise;
-  const pageNo = Math.min(Math.max(1, opts.page || 1), doc.numPages);
-  const page = await doc.getPage(pageNo);
-  const vp = page.getViewport({ scale: 1 });
-
-  // ① 先抽文字层
-  let textItems = [];
-  try {
-    const tc = await page.getTextContent();
-    textItems = (tc.items || []).filter(it => (it.str || '').trim());
-  } catch (e) { textItems = []; }
-
-  if (textItems.length > 12) {
-    // 有矢量文字：直接按坐标还原成行
-    const rows = [];
-    for (const it of textItems) {
-      const tr = it.transform || [1, 0, 0, 1, 0, 0];
-      const x = tr[4], y = tr[5];
-      const h = Math.abs(tr[3]) || (it.height || 10);
-      let best = null;
-      for (const r of rows) {
-        if (Math.abs(r.y - y) < Math.max(r.h, h) * 0.6) { best = r; break; }
-      }
-      if (!best) { best = { y, h, parts: [] }; rows.push(best); }
-      best.parts.push({ x, w: it.width || 0, s: it.str, h });
-      best.h = Math.max(best.h, h);
-    }
-    // PDF 坐标 y 向上 → 画布 y 向下
-    const units = rows
-      .sort((a, b) => b.y - a.y)
-      .map(r => {
-        r.parts.sort((a, b) => a.x - b.x);
-        const text = r.parts.map(p => p.s).join(' ').replace(/\s+/g, ' ').trim();
-        const x0 = Math.min(...r.parts.map(p => p.x));
-        const x1 = Math.max(...r.parts.map(p => p.x + p.w));
-        const top = vp.height - r.y - r.h;
-        return {
-          text, conf: 99,
-          box: { x0, y0: top, x1, y1: top + r.h * 1.3 }
-        };
-      })
-      .filter(u => u.text && /[A-Za-z0-9\u4e00-\u9fff]{2}/.test(u.text));
-
-    return {
-      mode: 'text',
-      units,
-      lines: units.map(u => u.text),
-      image: { width: vp.width, height: vp.height, origW: vp.width, origH: vp.height },
-      numPages: doc.numPages,
-      pageNo
-    };
-  }
-
-  // ② 扫描版 PDF：渲染成图（尺寸受控，避免阻塞主线程）
-  // 渲染上限取「原生宽度」与 2400 的较小值：再大 iOS 主线程会卡死
-  let imgsW = 0;
-  try {
-    const ops = await page.getOperatorList();
-    const OPS = pdfjs.OPS;
-    for (let i = 0; i < ops.fnArray.length; i++) {
-      const fn = ops.fnArray[i];
-      if (fn === OPS.paintImageXObject || fn === OPS.paintJpegXObject) {
-        const id = ops.argsArray[i][0];
-        const ob = await new Promise(r => { try { page.objs.get(id, r); } catch (e) { r(null); } });
-        if (ob && ob.width) { imgsW = ob.width; break; }
-      }
-    }
-  } catch (e) { imgsW = 0; }
-  const cap = opts.targetW || 2400;
-  const targetW = imgsW && imgsW < cap ? imgsW : cap;
-  const scale = Math.min(6, Math.max(1, targetW / vp.width));
-  const vp2 = page.getViewport({ scale });
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(vp2.width);
-  canvas.height = Math.round(vp2.height);
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  await page.render({ canvasContext: ctx, viewport: vp2 }).promise;
-  return {
-    mode: 'image',
-    dataUrl: canvas.toDataURL('image/png'),
-    width: canvas.width, height: canvas.height,
-    numPages: doc.numPages,
-    pageNo
-  };
-} exports.readPdf = readPdf;
-
-}, map: {} };
-__mods["lib/ppocr.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// PP-OCR（PaddleOCR 的 ONNX 版本）：深度学习 OCR，识别率远高于 tesseract
-// 模型来自 ModelScope 的 RapidAI/RapidOCR（en 检测 + en 识别），全程本地运行。
-const ORT_CDN = [
-  'https://fastly.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js',
-  'https://unpkg.com/onnxruntime-web@1.19.2/dist/ort.min.js'
-];
-const BASE = 'https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/master/';
-const DET = 'onnx/PP-OCRv4/det/en_PP-OCRv3_det_mobile.onnx';
-const REC = 'onnx/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile.onnx';
-const DICT = 'paddle/PP-OCRv4/rec/en_PP-OCRv4_rec_mobile/en_dict.txt';
-
-let ortReady = null;
-let sessions = null;
-let dict = null;
-
-function loadScript(src) {
-  return new Promise((res, rej) => {
-    const s = document.createElement('script');
-    s.src = src; s.async = true;
-    s.onload = () => res(); s.onerror = () => rej(new Error('ORT 加载失败'));
-    document.head.appendChild(s);
-  });
-}
-
-async function ensureOrt() {
-  if (ortReady) return ortReady;
-  ortReady = (async () => {
-    for (const url of ORT_CDN) {
-      try {
-        await loadScript(url);
-        if (window.ort) break;
-      } catch (e) { /* next */ }
-    }
-    if (!window.ort) throw new Error('ONNX Runtime 加载失败，检查网络');
-    const ort = window.ort;
-    ort.env.wasm.wasmPaths = 'https://fastly.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
-    ort.env.wasm.numThreads = 1;
-    ort.env.wasm.simd = true;
-    return ort;
-  })();
-  return ortReady;
-}
-
-async function fetchBuf(path) {
-  const r = await fetch(BASE + path.split('/').map(encodeURIComponent).join('/'));
-  if (!r.ok) throw new Error('模型下载失败 ' + r.status);
-  return new Uint8Array(await r.arrayBuffer());
-}
-
- async function ensureModels(onProgress) {
-  if (sessions) return sessions;
-  const ort = await ensureOrt();
-  if (onProgress) onProgress('下载检测模型（2.3MB）…');
-  const detBuf = await fetchBuf(DET);
-  if (onProgress) onProgress('下载识别模型（7.3MB）…');
-  const recBuf = await fetchBuf(REC);
-  if (onProgress) onProgress('下载字库…');
-  let d = '';
-  try { d = await (await fetch(BASE + DICT.split('/').map(encodeURIComponent).join('/'))).text(); } catch (e) { d = ''; }
-  {
-    const raw = d.split(/\r?\n/);
-    // 去掉文件末尾的空行（会整体错位一格）
-    while (raw.length && raw[raw.length - 1] === '') raw.pop();
-    // 纯空白项一律当空格
-    dict = raw.map(x => (x === '' || /^\s+$/.test(x)) ? ' ' : x.replace(/^"|"$/g, ''));
-  }
-  if (onProgress) onProgress('初始化模型…');
-  const det = await ort.InferenceSession.create(detBuf, { executionProviders: ['wasm'] });
-  const rec = await ort.InferenceSession.create(recBuf, { executionProviders: ['wasm'] });
-  sessions = { ort, det, rec };
-  return sessions;
-} exports.ensureModels = ensureModels;
-
-
-// ── 释疑后处理：PP-OCR 的 en 模型常丢空格、混淆 I/L/T ──
-// 用「术语库 + 图纸常用词」把去空格串还原成带空格的正确写法
-var _glossaryjs = require('../data/glossary.js');
-
-const DRAWING_WORDS = [
-  'FIXED SUPPORT RING','SLIDING SUPPORT RING','VACUUM RING','DOUBLING PLATE','SHELL','DETAIL',
-  'SECTION','LOOKING FORE','TOTAL','PAGE','FLANGE','ELBOW','TEE','REDUCER','GASKET','BOLT','NUT',
-  'WELD','PIPE','PLATE','BRACKET','STOPPER','ACC','NOTE','SCALE','REV','PROJECT','TITLE','DRAWING',
-  'MATERIAL','THICKNESS','RADIUS','ANGLE','LENGTH','WIDTH','HEIGHT','SURFACE','FINISH','TOLERANCE'
-];
-
-let _vocab = null;
-function vocab() {
-  if (_vocab) return _vocab;
-  const m = new Map();
-  const add = (t) => {
-    const clean = String(t || '').toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim();
-    if (clean.length >= 3) {
-      const key = clean.replace(/\s+/g, '');
-      if (key.length >= 3 && !m.has(key)) m.set(key, clean);
-    }
-  };
-  for (const t of _glossaryjs.TERMS) { add(t.e); add(t.a); }
-  for (const w of DRAWING_WORDS) add(w);
-  _vocab = m;
-  return m;
-}
-
-// 编辑距离（只算替换/插入/删除，长度差 ≤2 时足够）
-function editDist(a, b) {
-  const n = a.length, m = b.length;
-  if (Math.abs(n - m) > 2) return 99;
-  const dp = new Array(m + 1);
-  for (let j = 0; j <= m; j++) dp[j] = j;
-  for (let i = 1; i <= n; i++) {
-    let prev = dp[0];
-    dp[0] = i;
-    for (let j = 1; j <= m; j++) {
-      const tmp = dp[j];
-      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
-      prev = tmp;
-    }
-  }
-  return dp[m];
-}
-
-// 把粘连的整行拆回带空格的形式
- function respace(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return raw;
-  if (/\s/.test(raw)) return raw.replace(/\s{2,}/g, ' ').trim();
-  const key = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (key.length < 4) return raw;
-  const V = vocab();
-  if (V.has(key)) return V.get(key);
-  // 贪心拆词：从长到短匹配词库里的词
-  const byLen = Array.from(V.keys()).sort((a, b) => b.length - a.length);
-  let i = 0; const out = [];
-  while (i < key.length) {
-    let hit = null, hitScore = 1e9;
-    for (const w of byLen) {
-      if (w.length > key.length - i) continue;
-      const seg = key.substr(i, w.length);
-      const d = w.length >= 5 ? editDist(seg, w) : (seg === w ? 0 : 99);
-      const tol = w.length >= 9 ? 2 : (w.length >= 6 ? 1 : 0);
-      if (d <= tol && d < hitScore) { hit = w; hitScore = d; }
-    }
-    if (hit) { out.push(V.get(hit)); i += hit.length; }
-    else {
-      // 落单字符累积成一段
-      let j = i;
-      while (j < key.length) {
-        let ok = false;
-        for (const w of byLen) { if (w.length >= 3 && w.length <= key.length - j && key.startsWith(w, j)) { ok = true; break; } }
-        if (ok) break;
-        j++;
-      }
-      out.push(key.slice(i, j));
-      i = j;
-    }
-  }
-  return out.join(' ').replace(/\s{2,}/g, ' ').trim();
-} exports.respace = respace;
-
-// ── 图像 → NCHW Float32（PP-OCR 归一化）──
-function toTensor(ort, canvas, mean, std, scale) {
-  const w = canvas.width, h = canvas.height;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  const d = ctx.getImageData(0, 0, w, h).data;
-  const f = new Float32Array(3 * w * h);
-  const m = mean || [0.485, 0.456, 0.406];
-  const s = std || [0.229, 0.224, 0.225];
-  const k = scale == null ? 1 / 255 : scale;
-  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-    f[p] = (d[i] * k - m[0]) / s[0];
-    f[w * h + p] = (d[i + 1] * k - m[1]) / s[1];
-    f[2 * w * h + p] = (d[i + 2] * k - m[2]) / s[2];
-  }
-  return new ort.Tensor('float32', f, [1, 3, h, w]);
-}
-
-// ── 连通域找文本框（DB 概率图 → 框）──
-function boxesFromProb(prob, w, h, thr) {
-  const bin = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) bin[i] = prob[i] > thr ? 1 : 0;
-  const seen = new Uint8Array(w * h);
-  const boxes = [];
-  const stack = new Int32Array(w * h);
-  for (let i = 0; i < w * h; i++) {
-    if (!bin[i] || seen[i]) continue;
-    let sp = 0; stack[sp++] = i; seen[i] = 1;
-    let x0 = w, y0 = h, x1 = -1, y1 = -1, cnt = 0;
-    while (sp) {
-      const p = stack[--sp];
-      const x = p % w, y = (p / w) | 0;
-      cnt++;
-      if (x < x0) x0 = x; if (x > x1) x1 = x;
-      if (y < y0) y0 = y; if (y > y1) y1 = y;
-      if (x > 0 && bin[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; stack[sp++] = p - 1; }
-      if (x < w - 1 && bin[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; stack[sp++] = p + 1; }
-      if (y > 0 && bin[p - w] && !seen[p - w]) { seen[p - w] = 1; stack[sp++] = p - w; }
-      if (y < h - 1 && bin[p + w] && !seen[p + w]) { seen[p + w] = 1; stack[sp++] = p + w; }
-    }
-    if (cnt < 12) continue;
-    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
-    if (bw < 4 || bh < 6) continue;
-    if (bw > w * 0.95 && bh > h * 0.95) continue;
-    boxes.push({ x0, y0, x1, y1 });
-  }
-  return boxes;
-}
-
-// ── 检测 ──
- async function detect(canvas, onProgress) {
-  const { ort, det } = await ensureModels(onProgress);
-  const MAXS = 960;
-  const ratio = Math.min(1, MAXS / Math.max(canvas.width, canvas.height));
-  const w = Math.max(32, Math.round(canvas.width * ratio / 32) * 32);
-  const h = Math.max(32, Math.round(canvas.height * ratio / 32) * 32);
-  const c = document.createElement('canvas'); c.width = w; c.height = h;
-  c.getContext('2d').drawImage(canvas, 0, 0, w, h);
-  const t = toTensor(ort, c);
-  const feeds = {};
-  const name = det.inputNames ? det.inputNames[0] : 'x';
-  feeds[name] = t;
-  const out = await det.run(feeds);
-  const key = det.outputNames ? det.outputNames[0] : Object.keys(out)[0];
-  const o = out[key];
-  const dims = o.dims;                    // [1,1,H,W]
-  const pw = dims[dims.length - 1], ph = dims[dims.length - 2];
-  const prob = o.data;
-  const boxes = boxesFromProb(prob, pw, ph, 0.3);
-  // 映射回原图坐标并外扩
-  const sx = canvas.width / pw, sy = canvas.height / ph;
-  return boxes.map(b => {
-    const mx = (b.x1 - b.x0) * 0.06 * sx, my = (b.y1 - b.y0) * 0.10 * sy;
-    return {
-      x0: Math.max(0, b.x0 * sx - mx), y0: Math.max(0, b.y0 * sy - my),
-      x1: Math.min(canvas.width, (b.x1 + 1) * sx + mx), y1: Math.min(canvas.height, (b.y1 + 1) * sy + my)
-    };
-  });
-} exports.detect = detect;
-
-// ── 识别单行 ──
-async function recognizeBox(canvas, box) {
-  const { ort, rec } = sessions;
-  const w0 = box.x1 - box.x0, h0 = box.y1 - box.y0;
-  const H = 48, W = Math.max(16, Math.min(320, Math.round(H * (w0 / Math.max(1, h0)))));
-  const c = document.createElement('canvas'); c.width = W; c.height = H;
-  const x = c.getContext('2d');
-  x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
-  x.drawImage(canvas, box.x0, box.y0, w0, h0, 0, 0, W, H);
-  const t = toTensor(ort, c, [0.5, 0.5, 0.5], [0.5, 0.5, 0.5]);
-  const feeds = {}; feeds[rec.inputNames ? rec.inputNames[0] : 'x'] = t;
-  const out = await rec.run(feeds);
-  const key = rec.outputNames ? rec.outputNames[0] : Object.keys(out)[0];
-  const o = out[key];
-  const dims = o.dims;                  // [1, T, C]
-  const T = dims[1], C = dims[2];
-  const data = o.data;
-  let prev = -1, text = '', score = 0, n = 0;
-  for (let t = 0; t < T; t++) {
-    let best = 0, bestI = 0;
-    for (let ci = 0; ci < C; ci++) {
-      const v = data[t * C + ci];
-      if (v > best) { best = v; bestI = ci; }
-    }
-    if (bestI !== 0 && bestI !== prev) {
-      const ch = dict && dict[bestI - 1] != null ? dict[bestI - 1] : '';
-      if (ch) { text += ch; score += best; n++; }
-    }
-    prev = bestI;
-  }
-  const clean = respace(text);
-  return { text: clean, conf: n ? score / n : 0 };
-}
-
- async function recognize(canvas, boxes, onProgress) {
-  const res = [];
-  for (let i = 0; i < boxes.length; i++) {
-    if (onProgress) onProgress(i, boxes.length);
-    try {
-      const r = await recognizeBox(canvas, boxes[i]);
-      if (r.text) res.push({ text: r.text, conf: Math.round(r.conf * 100), box: boxes[i] });
-    } catch (e) { /* 跳过 */ }
-  }
-  return res;
-} exports.recognize = recognize;
-
- async function runPpOcr(canvas, hooks = {}) {
-  await ensureModels(hooks.onStatus);
-  if (hooks.onStatus) hooks.onStatus('检测文字区域…');
-  const boxes = await detect(canvas, hooks.onStatus);
-  if (!boxes.length) return { boxes: [], items: [] };
-  if (hooks.onStatus) hooks.onStatus('识别 ' + boxes.length + ' 个文字块…');
-  const items = await recognize(canvas, boxes, (i, n) => {
-    if (hooks.onProgress) hooks.onProgress(i / Math.max(1, n));
-  });
-  return { boxes, items };
-} exports.runPpOcr = runPpOcr;
-
-}, map: {"../data/glossary.js":"data/glossary.js"} };
 __mods["screens/Dict.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _react = require('react');
 var _glossaryjs = require('../data/glossary.js');
 var _storejs = require('../lib/store.js');
