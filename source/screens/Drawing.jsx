@@ -282,7 +282,8 @@ export default function Drawing({ toast }) {
           setStatus('识别第 ' + (n + 1) + '/' + total + ' 块…');
           const res = await runOcr(cv2.toDataURL('image/png'), {
             lang, psm: 6, maxSide: 2600, rotate: 0,
-            invert: null, adaptive: true, deskew: false,
+            invert: null, adaptive: false, deskew: true,
+            perspective: false, flatten: true,
             onProgress: (m, p) => { if (typeof p === 'number') setPct(Math.round(((n + (p || 0)) / total) * 100)); }
           });
           const k = cw / res.image.width;
@@ -395,6 +396,7 @@ export default function Drawing({ toast }) {
     try {
       const res = await runOcr(dataUrl, {
         lang, psm: 6, maxSide: 3600, sharpen: true, adaptive: false, deskew: true, rotate: 0,
+        perspective: true, flatten: true,
         onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
       });
       const src = (res.lineBoxes && res.lineBoxes.length ? res.lineBoxes : res.words || []);
@@ -461,7 +463,7 @@ export default function Drawing({ toast }) {
         invert: invert === 'auto' ? null : invert === 'on',
         rotate,
         maxSide: 3400,
-        adaptive: hiAcc, deskew: true,
+        adaptive: false, deskew: true, perspective: true, flatten: true,
         onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
       });
       setOcred(res);

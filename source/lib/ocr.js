@@ -1,3 +1,5 @@
+import { detectQuad, rectify, flattenShadows } from './docscan.js';
+
 // 图纸文字识别（OCR）：用 tesseract.js，在本地 WebAssembly 里跑，图片不出手机
 const BASES = [
   'https://unpkg.com/tesseract.js@5.1.1',
@@ -131,7 +133,34 @@ function estimateSkew(px, w, h) {
 
 // 预处理：放大 + 灰度 + 对比度拉伸 + 锐化/自适应阈值 + 纠偏（白线上黑底图纸）
 export async function preprocess(dataUrl, opts = {}) {
-  const img = await loadImage(dataUrl);
+  let img = await loadImage(dataUrl);
+
+  // ① 扫描式处理：找纸四角 → 透视矫正（歪拍也能拉正）
+  if (opts.perspective) {
+    try {
+      const quad = detectQuad(img);
+      if (quad) {
+        const rect = rectify(img, quad, opts.rectW || 2400);
+        if (rect) {
+          const url = rect.toDataURL('image/png');
+          img = await loadImage(url);
+        }
+      }
+    } catch (e) { /* 矫正失败就用原图 */ }
+  }
+
+  // ② 去阴影（光照拉平）
+  if (opts.flatten) {
+    try {
+      const c0 = document.createElement('canvas');
+      const w0 = img.naturalWidth, h0 = img.naturalHeight;
+      c0.width = w0; c0.height = h0;
+      c0.getContext('2d').drawImage(img, 0, 0);
+      flattenShadows(c0);
+      img = await loadImage(c0.toDataURL('image/png'));
+    } catch (e) {}
+  }
+
   const autoDeskew = !!opts.deskew;
   const origW = img.naturalWidth || img.width;
   const origH = img.naturalHeight || img.height;
