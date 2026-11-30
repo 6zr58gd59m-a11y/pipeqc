@@ -7,7 +7,8 @@ import { load, save, KEYS, copyText, shareText } from '../lib/store.js';
 import { useDictation } from '../lib/speech.js';
 import MicButton from '../components/Mic.jsx';
 import { PHRASE_GROUPS } from '../data/phrases.js';
-import { translateFile } from '../lib/imgtrans.js';
+import { translateFile, rebuildOverlay } from '../lib/imgtrans.js';
+import { translateLines } from '../lib/translate.js';
 
 const QUICK = [
   { label: '中 → 英', from: 'zh-CN', to: 'en' },
@@ -37,6 +38,33 @@ export default function Translate({ toast }) {
   const [imgPct, setImgPct] = useState(0);
   const [overlay, setOverlay] = useState(null);
   const [imgRows, setImgRows] = useState([]);
+  const [imgItems, setImgItems] = useState([]);
+  const [imgSrc, setImgSrc] = useState(null);
+
+  async function retryMissing() {
+    const miss = imgRows.filter(r => !r.dst).map(r => r.src);
+    if (!miss.length) return;
+    setImgBusy(true); setImgStatus('补翻 ' + miss.length + ' 行…'); setImgPct(5);
+    try {
+      const rows = await translateLines(miss, 'en', 'zh-CN', {
+        limit: 220, gap: 90,
+        onProgress: (p, i, n) => setImgPct(Math.round((i / Math.max(1, n)) * 100))
+      });
+      const got = new Map(rows.filter(r => r.dst && r.dst.trim()).map(r => [r.src, r.dst.trim()]));
+      const next = imgRows.map(r => got.has(r.src) ? { ...r, dst: got.get(r.src), state: 'ok' } : r);
+      setImgRows(next);
+      if (imgSrc && imgItems.length) {
+        try { setOverlay(await rebuildOverlay(imgSrc, imgItems, next)); } catch (e) {}
+      }
+      setImgStatus('');
+      toast(got.size ? '补翻 ' + got.size + ' 行' : '没翻出来（可能额度用完）');
+    } catch (e) {
+      setImgStatus('');
+      toast(e.message || '补翻失败');
+    } finally {
+      setImgBusy(false); setImgPct(0);
+    }
+  }
 
   async function onImgPick(e) {
     const f = e.target.files && e.target.files[0];
@@ -49,6 +77,8 @@ export default function Translate({ toast }) {
         onProgress: p => setImgPct(Math.round(p * 100))
       });
       setImgRows(r.rows || []);
+      setImgItems(r.items || []);
+      setImgSrc(r.image || null);
       setOverlay(r.overlay || null);
       setImgStatus('');
       const n = (r.rows || []).filter(x => x.dst).length;
@@ -212,6 +242,11 @@ export default function Translate({ toast }) {
             ))}
             <div className="row wrap" style={{ marginTop: 10 }}>
               <button className="btn sm ghost" onClick={() => copyText(imgRows.map(r => r.src + '\n→ ' + r.dst).join('\n\n')).then(ok => toast(ok ? '已复制双语' : '复制失败'))}>复制双语</button>
+              {imgRows.some(r => !r.dst) && (
+                <button className="btn sm primary" onClick={retryMissing} disabled={imgBusy && true}>
+                  继续翻译没翻的 {imgRows.filter(r => !r.dst).length} 行
+                </button>
+              )}
             </div>
           </div>
         )}

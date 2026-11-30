@@ -121,6 +121,17 @@ export function drawOverlay(img, items, trMap, maxW = 1600) {
   return c.toDataURL('image/jpeg', 0.9);
 }
 
+export async function rebuildOverlay(imageSrc, items, rowList) {
+  const img = await new Promise((res, rej) => {
+    const i2 = new Image();
+    i2.onload = () => res(i2); i2.onerror = () => rej(new Error('图片读取失败'));
+    i2.src = imageSrc;
+  });
+  const m = new Map();
+  for (const r of rowList || []) if (r.dst && r.dst.trim()) m.set(r.src, r.dst.trim());
+  return drawOverlay(img, items, m);
+}
+
 export async function translateFile(file, hooks = {}) {
   const isPdf = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name || '');
   let source;
@@ -184,7 +195,7 @@ async function translateUnits(items, hooks) {
     if (!t || seen.has(t)) continue;
     seen.add(t);
     list.push(t);
-    if (list.length >= 60) break;
+    if (list.length >= 220) break;
   }
   const trMap = new Map();
   const pending = [];
@@ -199,7 +210,7 @@ async function translateUnits(items, hooks) {
   if (pending.length) {
     if (hooks.onStatus) hooks.onStatus('翻译 ' + pending.length + ' 行…');
     apiRows = await translateLines(pending, 'en', 'zh-CN', {
-      limit: 60, gap: 110,
+      limit: 220, gap: 90,
       onProgress: (p, i, total) => hooks.onProgress && hooks.onProgress(0.7 + (i / Math.max(1, total)) * 0.28)
     });
     for (const r of apiRows) {

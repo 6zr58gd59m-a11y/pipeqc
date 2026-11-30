@@ -618,6 +618,7 @@ var _Micjsx = require('../components/Mic.jsx'); var _Micjsx2 = _interopRequireDe
 var _phrasesjs = require('../data/phrases.js');
 var _imgtransjs = require('../lib/imgtrans.js');
 
+
 const QUICK = [
   { label: '中 → 英', from: 'zh-CN', to: 'en' },
   { label: '英 → 中', from: 'en', to: 'zh-CN' },
@@ -646,6 +647,33 @@ const QUICK = [
   const [imgPct, setImgPct] = _react.useState.call(void 0, 0);
   const [overlay, setOverlay] = _react.useState.call(void 0, null);
   const [imgRows, setImgRows] = _react.useState.call(void 0, []);
+  const [imgItems, setImgItems] = _react.useState.call(void 0, []);
+  const [imgSrc, setImgSrc] = _react.useState.call(void 0, null);
+
+  async function retryMissing() {
+    const miss = imgRows.filter(r => !r.dst).map(r => r.src);
+    if (!miss.length) return;
+    setImgBusy(true); setImgStatus('补翻 ' + miss.length + ' 行…'); setImgPct(5);
+    try {
+      const rows = await _translatejs.translateLines.call(void 0, miss, 'en', 'zh-CN', {
+        limit: 220, gap: 90,
+        onProgress: (p, i, n) => setImgPct(Math.round((i / Math.max(1, n)) * 100))
+      });
+      const got = new Map(rows.filter(r => r.dst && r.dst.trim()).map(r => [r.src, r.dst.trim()]));
+      const next = imgRows.map(r => got.has(r.src) ? { ...r, dst: got.get(r.src), state: 'ok' } : r);
+      setImgRows(next);
+      if (imgSrc && imgItems.length) {
+        try { setOverlay(await _imgtransjs.rebuildOverlay.call(void 0, imgSrc, imgItems, next)); } catch (e) {}
+      }
+      setImgStatus('');
+      toast(got.size ? '补翻 ' + got.size + ' 行' : '没翻出来（可能额度用完）');
+    } catch (e) {
+      setImgStatus('');
+      toast(e.message || '补翻失败');
+    } finally {
+      setImgBusy(false); setImgPct(0);
+    }
+  }
 
   async function onImgPick(e) {
     const f = e.target.files && e.target.files[0];
@@ -658,6 +686,8 @@ const QUICK = [
         onProgress: p => setImgPct(Math.round(p * 100))
       });
       setImgRows(r.rows || []);
+      setImgItems(r.items || []);
+      setImgSrc(r.image || null);
       setOverlay(r.overlay || null);
       setImgStatus('');
       const n = (r.rows || []).filter(x => x.dst).length;
@@ -821,6 +851,11 @@ const QUICK = [
             ))
             , React.createElement('div', { className: "row wrap" , style: { marginTop: 10 },}
               , React.createElement('button', { className: "btn sm ghost"  , onClick: () => _storejs.copyText.call(void 0, imgRows.map(r => r.src + '\n→ ' + r.dst).join('\n\n')).then(ok => toast(ok ? '已复制双语' : '复制失败')),}, "复制双语")
+              , imgRows.some(r => !r.dst) && (
+                React.createElement('button', { className: "btn sm primary"  , onClick: retryMissing, disabled: imgBusy && true,}, "继续翻译没翻的 "
+                   , imgRows.filter(r => !r.dst).length, " 行"
+                )
+              )
             )
           )
         )
@@ -2073,6 +2108,17 @@ function glossaryFirst(text) {
   return c.toDataURL('image/jpeg', 0.9);
 } exports.drawOverlay = drawOverlay;
 
+ async function rebuildOverlay(imageSrc, items, rowList) {
+  const img = await new Promise((res, rej) => {
+    const i2 = new Image();
+    i2.onload = () => res(i2); i2.onerror = () => rej(new Error('图片读取失败'));
+    i2.src = imageSrc;
+  });
+  const m = new Map();
+  for (const r of rowList || []) if (r.dst && r.dst.trim()) m.set(r.src, r.dst.trim());
+  return drawOverlay(img, items, m);
+} exports.rebuildOverlay = rebuildOverlay;
+
  async function translateFile(file, hooks = {}) {
   const isPdf = /pdf$/i.test(file.type) || /\.pdf$/i.test(file.name || '');
   let source;
@@ -2136,7 +2182,7 @@ async function translateUnits(items, hooks) {
     if (!t || seen.has(t)) continue;
     seen.add(t);
     list.push(t);
-    if (list.length >= 60) break;
+    if (list.length >= 220) break;
   }
   const trMap = new Map();
   const pending = [];
@@ -2151,7 +2197,7 @@ async function translateUnits(items, hooks) {
   if (pending.length) {
     if (hooks.onStatus) hooks.onStatus('翻译 ' + pending.length + ' 行…');
     apiRows = await _translatejs.translateLines.call(void 0, pending, 'en', 'zh-CN', {
-      limit: 60, gap: 110,
+      limit: 220, gap: 90,
       onProgress: (p, i, total) => hooks.onProgress && hooks.onProgress(0.7 + (i / Math.max(1, total)) * 0.28)
     });
     for (const r of apiRows) {
