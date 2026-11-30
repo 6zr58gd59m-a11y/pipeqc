@@ -2894,14 +2894,22 @@ const MARK_COLOR = '#E11D48';
   }
 
   // 分块识别：整图切成 rows×cols，每块放大后单独识别，再合并
-  async function doOcrTiles(rowsIn, colsIn) {
-    if (!img) { toast('先选一张图纸'); return; }
-    const im0 = imgElRef.current;
+  async function doOcrTiles(rowsIn, colsIn, srcDataUrl) {
+    const source = srcDataUrl || img;
+    if (!source) { toast('先选一张图纸'); return; }
+    let im0 = srcDataUrl ? null : imgElRef.current;
+    if (srcDataUrl) {
+      im0 = await new Promise((res, rej) => {
+        const im = new Image();
+        im.onload = () => res(im); im.onerror = () => rej(new Error('图片读取失败'));
+        im.src = srcDataUrl;
+      }).catch(() => null);
+    }
     if (!im0) { toast('图片还没加载好，稍等再试'); return; }
     setBusy(true); setItems([]); setOcred(null); setTransLines([]);
     setStatus('准备分块…'); setPct(0);
     try {
-      const full = await _ocrjs.preprocess.call(void 0, img, { invert: null, rotate, maxSide: 3400 });
+      const full = await _ocrjs.preprocess.call(void 0, source, { invert: null, rotate, maxSide: 3400 });
       const src = sourceCanvas(im0, rotate);
       const W = src.width || src.naturalWidth;
       const H = src.height || src.naturalHeight;
@@ -3095,7 +3103,7 @@ const MARK_COLOR = '#E11D48';
     setBusy(true); setStatus('读取 PDF…'); setPct(20);
     try {
       const buf = await file.arrayBuffer();
-      const res = await _pdfinjs.readPdf.call(void 0, buf, { targetW: 2400 });
+      const res = await _pdfinjs.readPdf.call(void 0, buf, { targetW: 3000 });
       setPct(60);
       if (res.mode === 'text') {
         const thumb = document.createElement('canvas');
@@ -3107,10 +3115,14 @@ const MARK_COLOR = '#E11D48';
         toast('PDF 文字层直接抽取：' + res.units.length + ' 行（无需识别，最准）');
         setView('report');
       } else {
-        toast('扫描版 PDF，已渲染成高清图，接着做识别');
+        // 扫描版 PDF：先显示图，然后自动识别（不用用户再点）
         setImg(res.dataUrl);
         setOcred(null); setItems([]); setTransLines([]); setView('img');
         setStatus('');
+        setBusy(false);
+        toast('扫描版 PDF，已按 ' + res.width + 'px 渲染，正在自动识别…');
+        await doOcr(true, res.dataUrl);
+        return;
       }
     } catch (err) {
       setStatus('');
@@ -3120,11 +3132,12 @@ const MARK_COLOR = '#E11D48';
     }
   }
 
-  async function doOcr(all) {
-    if (!img) { toast('先选一张图纸'); return; }
+  async function doOcr(all, srcDataUrl) {
+    const source = srcDataUrl || img;
+    if (!source) { toast('先选一张图纸'); return; }
     setBusy(true); setItems([]); setOcred(null); setTransLines([]); setStatus('准备中…'); setPct(0);
     try {
-      const res = await _ocrjs.runOcr.call(void 0, img, {
+      const res = await _ocrjs.runOcr.call(void 0, source, {
         lang, psm: all ? psm : 6,
         invert: null,
         rotate,
@@ -5561,8 +5574,23 @@ async function loadPdfJs() {
     };
   }
 
-  // ② 扫描版 PDF：按高倍率渲染成图（相当于 200-300dpi 扫描件）
-  const targetW = opts.targetW || 2400;
+  // ② 扫描版 PDF：渲染成图（尺寸受控，避免阻塞主线程）
+  // 渲染上限取「原生宽度」与 2400 的较小值：再大 iOS 主线程会卡死
+  let imgsW = 0;
+  try {
+    const ops = await page.getOperatorList();
+    const OPS = pdfjs.OPS;
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const fn = ops.fnArray[i];
+      if (fn === OPS.paintImageXObject || fn === OPS.paintJpegXObject) {
+        const id = ops.argsArray[i][0];
+        const ob = await new Promise(r => { try { page.objs.get(id, r); } catch (e) { r(null); } });
+        if (ob && ob.width) { imgsW = ob.width; break; }
+      }
+    }
+  } catch (e) { imgsW = 0; }
+  const cap = opts.targetW || 2400;
+  const targetW = imgsW && imgsW < cap ? imgsW : cap;
   const scale = Math.min(6, Math.max(1, targetW / vp.width));
   const vp2 = page.getViewport({ scale });
   const canvas = document.createElement('canvas');

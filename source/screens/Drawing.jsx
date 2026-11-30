@@ -264,14 +264,22 @@ export default function Drawing({ toast }) {
   }
 
   // 分块识别：整图切成 rows×cols，每块放大后单独识别，再合并
-  async function doOcrTiles(rowsIn, colsIn) {
-    if (!img) { toast('先选一张图纸'); return; }
-    const im0 = imgElRef.current;
+  async function doOcrTiles(rowsIn, colsIn, srcDataUrl) {
+    const source = srcDataUrl || img;
+    if (!source) { toast('先选一张图纸'); return; }
+    let im0 = srcDataUrl ? null : imgElRef.current;
+    if (srcDataUrl) {
+      im0 = await new Promise((res, rej) => {
+        const im = new Image();
+        im.onload = () => res(im); im.onerror = () => rej(new Error('图片读取失败'));
+        im.src = srcDataUrl;
+      }).catch(() => null);
+    }
     if (!im0) { toast('图片还没加载好，稍等再试'); return; }
     setBusy(true); setItems([]); setOcred(null); setTransLines([]);
     setStatus('准备分块…'); setPct(0);
     try {
-      const full = await preprocess(img, { invert: null, rotate, maxSide: 3400 });
+      const full = await preprocess(source, { invert: null, rotate, maxSide: 3400 });
       const src = sourceCanvas(im0, rotate);
       const W = src.width || src.naturalWidth;
       const H = src.height || src.naturalHeight;
@@ -465,7 +473,7 @@ export default function Drawing({ toast }) {
     setBusy(true); setStatus('读取 PDF…'); setPct(20);
     try {
       const buf = await file.arrayBuffer();
-      const res = await readPdf(buf, { targetW: 2400 });
+      const res = await readPdf(buf, { targetW: 3000 });
       setPct(60);
       if (res.mode === 'text') {
         const thumb = document.createElement('canvas');
@@ -477,10 +485,14 @@ export default function Drawing({ toast }) {
         toast('PDF 文字层直接抽取：' + res.units.length + ' 行（无需识别，最准）');
         setView('report');
       } else {
-        toast('扫描版 PDF，已渲染成高清图，接着做识别');
+        // 扫描版 PDF：先显示图，然后自动识别（不用用户再点）
         setImg(res.dataUrl);
         setOcred(null); setItems([]); setTransLines([]); setView('img');
         setStatus('');
+        setBusy(false);
+        toast('扫描版 PDF，已按 ' + res.width + 'px 渲染，正在自动识别…');
+        await doOcr(true, res.dataUrl);
+        return;
       }
     } catch (err) {
       setStatus('');
@@ -490,11 +502,12 @@ export default function Drawing({ toast }) {
     }
   }
 
-  async function doOcr(all) {
-    if (!img) { toast('先选一张图纸'); return; }
+  async function doOcr(all, srcDataUrl) {
+    const source = srcDataUrl || img;
+    if (!source) { toast('先选一张图纸'); return; }
     setBusy(true); setItems([]); setOcred(null); setTransLines([]); setStatus('准备中…'); setPct(0);
     try {
-      const res = await runOcr(img, {
+      const res = await runOcr(source, {
         lang, psm: all ? psm : 6,
         invert: null,
         rotate,

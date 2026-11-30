@@ -89,8 +89,23 @@ export async function readPdf(arrayBuffer, opts = {}) {
     };
   }
 
-  // ② 扫描版 PDF：按高倍率渲染成图（相当于 200-300dpi 扫描件）
-  const targetW = opts.targetW || 2400;
+  // ② 扫描版 PDF：渲染成图（尺寸受控，避免阻塞主线程）
+  // 渲染上限取「原生宽度」与 2400 的较小值：再大 iOS 主线程会卡死
+  let imgsW = 0;
+  try {
+    const ops = await page.getOperatorList();
+    const OPS = pdfjs.OPS;
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const fn = ops.fnArray[i];
+      if (fn === OPS.paintImageXObject || fn === OPS.paintJpegXObject) {
+        const id = ops.argsArray[i][0];
+        const ob = await new Promise(r => { try { page.objs.get(id, r); } catch (e) { r(null); } });
+        if (ob && ob.width) { imgsW = ob.width; break; }
+      }
+    }
+  } catch (e) { imgsW = 0; }
+  const cap = opts.targetW || 2400;
+  const targetW = imgsW && imgsW < cap ? imgsW : cap;
   const scale = Math.min(6, Math.max(1, targetW / vp.width));
   const vp2 = page.getViewport({ scale });
   const canvas = document.createElement('canvas');
