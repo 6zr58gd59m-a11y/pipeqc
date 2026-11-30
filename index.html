@@ -2442,19 +2442,19 @@ var _translatejs = require('../lib/translate.js');
 var _dwgparsejs = require('../lib/dwgparse.js');
 var _glossaryjs = require('../data/glossary.js');
 var _reportjs = require('../lib/report.js');
-var _textcleanjs = require('../lib/textclean.js');
 var _knowledgejs = require('../data/knowledge.js');
 var _storejs = require('../lib/store.js');
 
 const VIEWS = [
   { id: 'img', label: '看图' },
   { id: 'mark', label: '标注' },
-  { id: 'report', label: '解析报告' },
+  { id: 'report', label: '解析' },
   { id: 'trans', label: '翻译' }
 ];
 
 const TOOLS = [
-  { id: 'view', label: '查看' },
+  { id: 'view', label: '平移' },
+  { id: 'region', label: '取字区' },
   { id: 'box', label: '框选' },
   { id: 'arrow', label: '箭头' },
   { id: 'text', label: '文字' },
@@ -2474,6 +2474,9 @@ const MARK_COLOR = '#E11D48';
   const [lang, setLang] = _react.useState.call(void 0, 'eng');
   const [psm, setPsm] = _react.useState.call(void 0, 11);
   const [invert, setInvert] = _react.useState.call(void 0, 'auto');
+  const [rotate, setRotate] = _react.useState.call(void 0, 0);
+  const [hiAcc, setHiAcc] = _react.useState.call(void 0, true);
+  const [zoom, setZoom] = _react.useState.call(void 0, 1);
   const [catOn, setCatOn] = _react.useState.call(void 0, () => {
     const o = {};
     _dwgparsejs.CAT_ORDER.forEach(k => { o[k] = k !== 'note' && k !== 'bom'; });
@@ -2481,34 +2484,16 @@ const MARK_COLOR = '#E11D48';
   });
   const [showLowOnly, setShowLowOnly] = _react.useState.call(void 0, false);
   const [transLines, setTransLines] = _react.useState.call(void 0, []);
-  const [paste, setPaste] = _react.useState.call(void 0, '');
-
-  // 标注
   const [tool, setTool] = _react.useState.call(void 0, 'view');
   const [shapes, setShapes] = _react.useState.call(void 0, []);
   const [draft, setDraft] = _react.useState.call(void 0, null);
   const [mmPerPx, setMmPerPx] = _react.useState.call(void 0, null);
-  const [zoom, setZoom] = _react.useState.call(void 0, 1);
-
-  _react.useEffect.call(void 0, () => {
-    try {
-      const sp = new URLSearchParams(location.search);
-      const t = sp.get('text') || sp.get('paste');
-      if (t && t.length > 3) {
-        const decoded = decodeURIComponent(t);
-        setPaste(decoded);
-        const lines = _textcleanjs.cleanOcrText.call(void 0, decoded).split('\n').filter(x => x.length > 1);
-        if (lines.length) {
-          const units = lines.map(x => ({ text: x, conf: 92, box: null }));
-          setItems(_dwgparsejs.annotate.call(void 0, units));
-          setOcred({ lines, words: units, lineBoxes: units, image: null, confidence: null });
-          setTransLines(lines.map(src => ({ src, dst: '', terms: _glossaryjs.findTerms.call(void 0, src), state: 'paste' })));
-          setView('report');
-          setTimeout(() => toast('已从快捷指令导入 ' + lines.length + ' 行文字'), 300);
-        }
-      }
-    } catch (e) {}
-  }, []);
+  const [entry, setEntry] = _react.useState.call(void 0, {
+    dwgNo: '', rev: '',
+    rows: [{ block: 'A', len: '', courses: '', rings: '', weight: '' }],
+    feats: { fixed: false, sliding: false, head: false, cg: false, hydro: false, vacuum: false }
+  });
+  const [showEntry, setShowEntry] = _react.useState.call(void 0, false);
 
   const fileRef = _react.useRef.call(void 0, null);
   const canvasRef = _react.useRef.call(void 0, null);
@@ -2532,19 +2517,18 @@ const MARK_COLOR = '#E11D48';
     if (!im) return null;
     const maxW = 1700;
     const ratio = Math.min(1, maxW / im.naturalWidth);
-    return {
-      w: Math.max(1, Math.round(im.naturalWidth * ratio)),
-      h: Math.max(1, Math.round(im.naturalHeight * ratio))
-    };
+    return { w: Math.max(1, Math.round(im.naturalWidth * ratio)), h: Math.max(1, Math.round(im.naturalHeight * ratio)) };
   }
 
   function drawShape(ctx, s) {
     const col = s.color || MARK_COLOR;
-    ctx.strokeStyle = col;
-    ctx.fillStyle = col;
-    ctx.lineWidth = 3;
-    ctx.setLineDash([]);
-    if (s.type === 'box') {
+    ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 3; ctx.setLineDash([]);
+    if (s.type === 'region') {
+      ctx.setLineDash([6, 4]);
+      ctx.fillStyle = col + '18';
+      ctx.fillRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
+      ctx.strokeRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
+    } else if (s.type === 'box') {
       ctx.strokeRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
     } else if (s.type === 'arrow') {
       const a = Math.atan2(s.y1 - s.y0, s.x1 - s.x0);
@@ -2557,9 +2541,7 @@ const MARK_COLOR = '#E11D48';
       ctx.closePath(); ctx.fill();
     } else if (s.type === 'measure') {
       ctx.beginPath(); ctx.moveTo(s.x0, s.y0); ctx.lineTo(s.x1, s.y1); ctx.stroke();
-      [[s.x0, s.y0], [s.x1, s.y1]].forEach(([x, y]) => {
-        ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill();
-      });
+      [[s.x0, s.y0], [s.x1, s.y1]].forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill(); });
       const dx = s.x1 - s.x0, dy = s.y1 - s.y0;
       const px = Math.sqrt(dx * dx + dy * dy);
       const label = mmPerPx ? (px * mmPerPx).toFixed(0) + ' mm' : px.toFixed(0) + ' px';
@@ -2568,15 +2550,13 @@ const MARK_COLOR = '#E11D48';
       const lx = (s.x0 + s.x1) / 2, ly = (s.y0 + s.y1) / 2;
       ctx.fillStyle = 'rgba(255,255,255,0.92)';
       ctx.fillRect(lx - tw / 2 - 4, ly - 20, tw + 8, 20);
-      ctx.fillStyle = col;
-      ctx.fillText(label, lx - tw / 2, ly - 5);
+      ctx.fillStyle = col; ctx.fillText(label, lx - tw / 2, ly - 5);
     } else if (s.type === 'text') {
       ctx.font = 'bold 17px -apple-system, system-ui';
       const tw = ctx.measureText(s.text).width;
       ctx.fillStyle = 'rgba(255,255,255,0.92)';
       ctx.fillRect(s.x0 - 3, s.y0 - 18, tw + 8, 24);
-      ctx.fillStyle = col;
-      ctx.fillText(s.text, s.x0, s.y0);
+      ctx.fillStyle = col; ctx.fillText(s.text, s.x0, s.y0);
     }
   }
 
@@ -2602,8 +2582,7 @@ const MARK_COLOR = '#E11D48';
         const col = _dwgparsejs.CATS[it.cat] ? _dwgparsejs.CATS[it.cat].color : '#888';
         const x = b.x0 * sx, y = b.y0 * sy;
         const bw = (b.x1 - b.x0) * sx, bh = (b.y1 - b.y0) * sy;
-        ctx.lineWidth = lw;
-        ctx.strokeStyle = col;
+        ctx.lineWidth = lw; ctx.strokeStyle = col;
         ctx.setLineDash(it.conf < 60 ? [4, 3] : []);
         ctx.fillStyle = col + '18';
         ctx.fillRect(x, y, bw, bh);
@@ -2615,30 +2594,23 @@ const MARK_COLOR = '#E11D48';
     if (draft) drawShape(ctx, draft);
   }
 
-  // ── 指针交互 ──
   function pt(e) {
     const cv = canvasRef.current;
     const r = cv.getBoundingClientRect();
-    const sx = cv.width / r.width;
-    const sy = cv.height / r.height;
-    return { x: (e.clientX - r.left) * sx, y: (e.clientY - r.top) * sy };
+    return { x: (e.clientX - r.left) * (cv.width / r.width), y: (e.clientY - r.top) * (cv.height / r.height) };
   }
 
   function onDown(e) {
     if (tool === 'view') return;
     e.preventDefault();
-    cv_focus(e);
     const p = pt(e);
     if (tool === 'text') {
       const t = prompt('输入标注文字');
-      if (t && t.trim()) {
-        setShapes(s => s.concat([{ id: ++shapeId.current, type: 'text', x0: p.x, y0: p.y, text: t.trim(), color: MARK_COLOR }]));
-      }
+      if (t && t.trim()) setShapes(s => s.concat([{ id: ++shapeId.current, type: 'text', x0: p.x, y0: p.y, text: t.trim(), color: MARK_COLOR }]));
       return;
     }
     setDraftBoth({ type: tool, x0: p.x, y0: p.y, x1: p.x, y1: p.y, color: MARK_COLOR });
   }
-
   function onMove(e) {
     const d = draftRef.current;
     if (!d) return;
@@ -2646,7 +2618,6 @@ const MARK_COLOR = '#E11D48';
     const p = pt(e);
     setDraftBoth(Object.assign({}, d, { x1: p.x, y1: p.y }));
   }
-
   function onUp(e) {
     const d = draftRef.current;
     if (!d) return;
@@ -2655,12 +2626,181 @@ const MARK_COLOR = '#E11D48';
     const s = Object.assign({}, d, { x1: p.x, y1: p.y });
     setDraftBoth(null);
     const dx = s.x1 - s.x0, dy = s.y1 - s.y0;
+    if (s.type === 'region') {
+      if (Math.abs(dx) < 20 || Math.abs(dy) < 20) { toast('区域太小，重新框一下'); return; }
+      ocrRegion(s);
+      return;
+    }
     if (Math.sqrt(dx * dx + dy * dy) < 8 && s.type !== 'box') return;
     if (s.type === 'box' && (Math.abs(dx) < 6 || Math.abs(dy) < 6)) return;
     setShapes(prev => prev.concat([Object.assign({}, s, { id: ++shapeId.current })]));
   }
 
-  function cv_focus(e) { try { e.currentTarget.setPointerCapture && e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {} }
+  // 把整图按角度转正，作为分块识别的底图
+  function sourceCanvas(im, deg) {
+    if (!deg) return im;
+    const rad = deg * Math.PI / 180;
+    const w = im.naturalWidth, h = im.naturalHeight;
+    const c = document.createElement('canvas');
+    const s = Math.abs(Math.sin(rad)), co = Math.abs(Math.cos(rad));
+    c.width = Math.round(w * co + h * s);
+    c.height = Math.round(h * co + w * s);
+    const x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+    x.translate(c.width / 2, c.height / 2);
+    x.rotate(rad);
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(im, -w / 2, -h / 2);
+    return c;
+  }
+
+  // 合并去重：文字相同且位置接近的只留置信度高的
+  function dedupe(list) {
+    const out = [];
+    for (const it of list) {
+      const cx = (it.box.x0 + it.box.x1) / 2, cy = (it.box.y0 + it.box.y1) / 2;
+      const dup = out.find(o => {
+        if (o.text.toLowerCase() !== it.text.toLowerCase()) return false;
+        const ox = (o.box.x0 + o.box.x1) / 2, oy = (o.box.y0 + o.box.y1) / 2;
+        const d = Math.hypot(o._cx - cx, o._cy - cy);
+        return d < Math.max(o.box.x1 - o.box.x0, it.box.x1 - it.box.x0) * 1.5;
+      });
+      if (dup) { if (it.conf > dup.conf) { dup.conf = it.conf; dup.box = it.box; } continue; }
+      out.push(Object.assign({}, it, { _cx: cx, _cy: cy }));
+    }
+    return out.map(({ _cx, _cy, ...rest }) => rest);
+  }
+
+  // 分块识别：整图切成 rows×cols，每块放大后单独识别，再合并
+  async function doOcrTiles(rows, cols) {
+    if (!img) { toast('先选一张图纸'); return; }
+    const im0 = imgElRef.current;
+    if (!im0) { toast('图片还没加载好，稍等再试'); return; }
+    setBusy(true); setItems([]); setOcred(null); setTransLines([]);
+    setStatus('准备分块…'); setPct(0);
+    try {
+      const full = await _ocrjs.preprocess.call(void 0, img, { invert: invert === 'auto' ? null : invert === 'on', rotate, maxSide: 3400 });
+      const src = sourceCanvas(im0, rotate);
+      const W = src.width || src.naturalWidth;
+      const H = src.height || src.naturalHeight;
+      const overlap = 0.14;
+      const tw = W / cols, th = H / rows;
+      const tileW = Math.min(W, tw * (1 + 2 * overlap));
+      const tileH = Math.min(H, th * (1 + 2 * overlap));
+      const fFull = full.width / full.origW;   // 原图 → 全图预处理坐标
+      // 转正后尺寸与原图不同，需要换算回原图坐标
+      const toOrig = im0.naturalWidth / W;
+
+      const all = [];
+      const total = rows * cols;
+      let n = 0;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const rx = Math.max(0, Math.min(W - tileW, c * tw - tileW * overlap / 2));
+          const ry = Math.max(0, Math.min(H - tileH, r * th - tileH * overlap / 2));
+          const cw = Math.min(tileW, W - rx), ch = Math.min(tileH, H - ry);
+          const scale = Math.max(1, Math.min(4, 2200 / Math.max(cw, ch)));
+          const cv2 = document.createElement('canvas');
+          cv2.width = Math.round(cw * scale); cv2.height = Math.round(ch * scale);
+          const cx2 = cv2.getContext('2d');
+          cx2.fillStyle = '#fff'; cx2.fillRect(0, 0, cv2.width, cv2.height);
+          cx2.imageSmoothingQuality = 'high';
+          cx2.drawImage(src, rx, ry, cw, ch, 0, 0, cv2.width, cv2.height);
+
+          setStatus('识别第 ' + (n + 1) + '/' + total + ' 块…');
+          const res = await _ocrjs.runOcr.call(void 0, cv2.toDataURL('image/png'), {
+            lang, psm: 6, binarize: hiAcc, maxSide: 2600, rotate: 0,
+            invert: null,
+            onProgress: (m, p) => { if (typeof p === 'number') setPct(Math.round(((n + (p || 0)) / total) * 100)); }
+          });
+          const k = cw / res.image.width;
+          const units = (res.lineBoxes && res.lineBoxes.length ? res.lineBoxes : res.words || []).map(w => ({
+            text: w.text, conf: w.conf,
+            box: {
+              x0: (rx + w.box.x0 * k) * toOrig * fFull,
+              y0: (ry + w.box.y0 * k) * toOrig * fFull,
+              x1: (rx + w.box.x1 * k) * toOrig * fFull,
+              y1: (ry + w.box.y1 * k) * toOrig * fFull
+            }
+          }));
+          for (const u of units) if (u.text && /[A-Za-z0-9\u4e00-\u9fff]/.test(u.text)) all.push(u);
+          n++;
+          setPct(Math.round((n / total) * 100));
+        }
+      }
+      const merged = dedupe(all);
+      setOcred({ lines: merged.map(m => m.text), words: merged, lineBoxes: merged, image: full, confidence: null });
+      setItems(_dwgparsejs.annotate.call(void 0, merged));
+      setStatus('');
+      toast(merged.length ? '分块识别到 ' + merged.length + ' 条文字' : '没识别出文字，试着提高清晰度或改用取字区');
+      if (merged.length) setView('report');
+    } catch (e) {
+      setStatus('');
+      toast(e.message || '分块识别失败');
+    } finally {
+      setBusy(false); setPct(0);
+    }
+  }
+
+  // 区域识别：只把框里那块放大识别，精度远高于整页
+  async function ocrRegion(rect) {
+    const im = imgElRef.current;
+    const cv = canvasRef.current;
+    if (!im || !cv) return;
+    const sc = im.naturalWidth / cv.width;      // canvas → 原图
+    const rx = Math.max(0, rect.x0 * sc), ry = Math.max(0, rect.y0 * sc);
+    const rw = Math.min(im.naturalWidth - rx, (rect.x1 - rect.x0) * sc);
+    const rh = Math.min(im.naturalHeight - ry, (rect.y1 - rect.y0) * sc);
+    if (rw < 20 || rh < 20) { toast('区域太小'); return; }
+
+    setBusy(true); setStatus('正在放大识别该区域…'); setPct(0);
+    try {
+      // 把区域放大到 ~2400px 再识别
+      const target = 2400;
+      const scale = Math.max(1, Math.min(4, target / Math.max(rw, rh)));
+      const c = document.createElement('canvas');
+      c.width = Math.round(rw * scale); c.height = Math.round(rh * scale);
+      const x = c.getContext('2d');
+      x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+      x.imageSmoothingQuality = 'high';
+      x.drawImage(im, rx, ry, rw, rh, 0, 0, c.width, c.height);
+
+      const res = await _ocrjs.runOcr.call(void 0, c.toDataURL('image/png'), {
+        lang, psm: 6, invert: invert === 'auto' ? null : invert === 'on', binarize: hiAcc,
+        maxSide: 3000,
+        onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
+      });
+
+      // 全图预处理尺寸（用于坐标系换算）
+      let full = ocred && ocred.image;
+      if (!full) {
+        const fp = await _ocrjs.preprocess.call(void 0, img, { invert: invert === 'auto' ? null : invert === 'on', maxSide: 3400, rotate });
+        full = fp;
+        setOcred({ lines: [], words: [], lineBoxes: [], image: fp, confidence: null });
+      }
+      const k = rw / res.image.width;        // 区域识别图 → 原图
+      const f = full.width / full.origW;     // 原图 → 全图预处理坐标
+      const units = (res.lineBoxes && res.lineBoxes.length ? res.lineBoxes : res.words || []).map(w => ({
+        text: w.text,
+        conf: w.conf,
+        box: {
+          x0: (rx + w.box.x0 * k) * f, y0: (ry + w.box.y0 * k) * f,
+          x1: (rx + w.box.x1 * k) * f, y1: (ry + w.box.y1 * k) * f
+        }
+      }));
+      const ann = _dwgparsejs.annotate.call(void 0, units);
+      setItems(prev => prev.concat(ann));
+      setShapes(prev => prev.concat([{ id: ++shapeId.current, type: 'box', x0: rect.x0, y0: rect.y0, x1: rect.x1, y1: rect.y1, color: '#0B6BCB' }]));
+      setStatus('');
+      toast(ann.length ? '该区域识别到 ' + ann.length + ' 条' : '这块没识别出文字，试着框得紧一点');
+      if (ann.length) setView('report');
+    } catch (e) {
+      setStatus('');
+      toast(e.message || '区域识别失败');
+    } finally {
+      setBusy(false); setPct(0);
+    }
+  }
 
   function pickFile() { if (fileRef.current) fileRef.current.click(); }
 
@@ -2670,28 +2810,31 @@ const MARK_COLOR = '#E11D48';
     const fr = new FileReader();
     fr.onload = () => {
       setImg(fr.result); setOcred(null); setItems([]); setTransLines([]);
-      setShapes([]); setDraftBoth(null); setMmPerPx(null); setStatus('');
+      setShapes([]); setDraftBoth(null); setMmPerPx(null); setStatus(''); setView('img');
     };
     fr.onerror = () => toast('图片读取失败');
     fr.readAsDataURL(f);
     e.target.value = '';
   }
 
-  async function doOcr() {
+  async function doOcr(all) {
     if (!img) { toast('先选一张图纸'); return; }
     setBusy(true); setItems([]); setOcred(null); setTransLines([]); setStatus('准备中…'); setPct(0);
     try {
       const res = await _ocrjs.runOcr.call(void 0, img, {
-        lang, psm,
+        lang, psm: all ? psm : 6,
         invert: invert === 'auto' ? null : invert === 'on',
-        onProgress: (msg, p) => { setStatus(msg); if (typeof p === 'number') setPct(Math.round(p * 100)); }
+        binarize: hiAcc,
+        rotate,
+        maxSide: 3400,
+        onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
       });
       setOcred(res);
       const units = (res.lineBoxes && res.lineBoxes.length) ? res.lineBoxes : (res.words || []);
-      const ann = _dwgparsejs.annotate.call(void 0, units);
-      setItems(ann);
+      setItems(_dwgparsejs.annotate.call(void 0, units));
       setStatus('');
-      toast(ann.length ? '解析出 ' + ann.length + ' 个文字块' : '没识别到文字');
+      toast(units.length ? '识别到 ' + units.length + ' 条文字' : '没识别到文字，改用「取字区」逐块识别');
+      if (units.length) setView('report');
     } catch (e) {
       setStatus('');
       toast(e.message || '识别失败');
@@ -2700,13 +2843,49 @@ const MARK_COLOR = '#E11D48';
     }
   }
 
+  // 手工录入 → 生成结构化文字 → 走同一套知识库
+  function buildFromEntry() {
+    const lines = [];
+    const e = entry;
+    if (e.dwgNo.trim()) lines.push('DWG NO. ' + e.dwgNo.trim());
+    if (e.rev.trim()) lines.push('REV. ' + e.rev.trim());
+    for (const r of e.rows) {
+      if (!r.block.trim()) continue;
+      const b = r.block.trim().toUpperCase();
+      lines.push('Block ' + b);
+      const cs = (r.courses || '').split(/[,，\s]+/).filter(Boolean);
+      for (const c of cs) {
+        const name = /^[A-Za-z]\d/.test(c) ? c : b + c;
+        lines.push(name + ' 筒节');
+      }
+      const rs = (r.rings || '').split(/[,，\s]+/).filter(Boolean);
+      for (const n of rs) lines.push('VACUUM RING - ' + n + ' -');
+      if (r.len.trim()) lines.push(r.len.trim());
+      if (r.weight.trim()) lines.push(r.weight.trim() + 't');
+    }
+    const f = e.feats;
+    if (f.fixed) lines.push('FIXED SUPPORT RING');
+    if (f.sliding) lines.push('SLIDING SUPPORT RING');
+    if (f.head) lines.push('HEAD 封头');
+    if (f.cg) lines.push('重心');
+    if (f.hydro) lines.push('HYDRO TEST 水压试验');
+    if (f.vacuum) lines.push('VACUUM RING 真空检漏');
+    if (!lines.length) { toast('先填几项再生成'); return; }
+    const units = lines.map(t => ({ text: t, conf: 96, box: null }));
+    setItems(_dwgparsejs.annotate.call(void 0, units));
+    setOcred({ lines: lines, words: units, lineBoxes: units, image: null, confidence: null });
+    setTransLines(lines.map(src => ({ src, dst: '', terms: _glossaryjs.findTerms.call(void 0, src), state: 'entry' })));
+    setView('report');
+    toast('已按录入内容生成报告');
+  }
+
   const summary = _dwgparsejs.summarize.call(void 0, items);
   const report = _reportjs.analyze.call(void 0, items);
 
   async function copyReport() {
     const txt = _reportjs.buildReportText.call(void 0, report, { byCat: summary.byCat });
     const ok = await _storejs.copyText.call(void 0, txt);
-    toast(ok ? '完整报告已复制（含图上文字 + 重点）' : '复制失败');
+    toast(ok ? '完整报告已复制' : '复制失败');
   }
 
   async function exportImage() {
@@ -2723,19 +2902,17 @@ const MARK_COLOR = '#E11D48';
     a.href = url; a.download = '图纸标注.png'; a.rel = 'noopener';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
-    toast('已导出；没反应就长按图片保存');
+    toast('已导出图片');
   }
 
   function calibrate() {
     const m = shapes.filter(s => s.type === 'measure').slice(-1)[0];
     if (!m) { toast('先量一段已知长度的距离'); return; }
-    const dx = m.x1 - m.x0, dy = m.y1 - m.y0;
-    const px = Math.sqrt(dx * dx + dy * dy);
-    const v = prompt('这一段的实际长度是多少毫米？');
-    const mm = parseFloat(v);
+    const px = Math.hypot(m.x1 - m.x0, m.y1 - m.y0);
+    const mm = parseFloat(prompt('这一段的实际长度是多少毫米？'));
     if (!mm || mm <= 0) return;
     setMmPerPx(mm / px);
-    toast('已标定：之后测距直接显示毫米');
+    toast('已标定，之后测距直接显示毫米');
   }
 
   async function copyTSVAll() {
@@ -2753,57 +2930,10 @@ const MARK_COLOR = '#E11D48';
         onProgress: (p, i, total) => { setPct(Math.round((i / Math.max(1, total)) * 100)); setStatus('翻译中 ' + (i + 1) + '/' + total); }
       });
       setTransLines(res.map(r => ({ src: r.src, dst: r.dst, state: r.state, terms: _glossaryjs.findTerms.call(void 0, r.src) })));
-      toast(res.some(r => r.state === 'quota') ? '在线额度用完，可先用术语对照' : '翻译完成');
+      toast('翻译完成');
     } catch (e) {
       toast(e.message || '翻译失败');
     } finally { setBusy(false); setStatus(''); }
-  }
-
-  async function copyAllTrans() {
-    const txt = transLines.map(l => l.dst ? l.src + '\n→ ' + l.dst : l.src).join('\n');
-    const ok = await _storejs.copyText.call(void 0, txt);
-    toast(ok ? '已复制' : '复制失败');
-  }
-
-  function applyText(raw, source) {
-    const lines = _textcleanjs.cleanOcrText.call(void 0, raw).split('\n').map(t => t.trim()).filter(t => t.length > 1);
-    if (!lines.length) { toast('没有可解析的内容'); return 0; }
-    const units = lines.map(t => ({ text: t, conf: 90, box: null }));
-    setItems(_dwgparsejs.annotate.call(void 0, units));
-    setOcred({ lines: lines, words: units, lineBoxes: units, image: null, confidence: null });
-    setTransLines(lines.map(src => ({ src, dst: '', terms: _glossaryjs.findTerms.call(void 0, src), state: 'paste' })));
-    setView('report');
-    toast((source || '') + '解析出 ' + lines.length + ' 行');
-    return lines.length;
-  }
-
-  function parsePaste() { applyText(paste, ''); }
-
-  // 追加：实况文本一次选不全时，分几次选、逐次追加
-  async function appendFromClipboard() {
-    try {
-      if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('no api');
-      const t = await navigator.clipboard.readText();
-      if (!t || t.trim().length < 3) { toast('剪贴板里没有文字'); return; }
-      const next = (paste ? paste + '\n' : '') + t;
-      setPaste(next);
-      applyText(next, '已追加，');
-    } catch (e) {
-      toast('读不到剪贴板，请手动长按粘贴');
-    }
-  }
-
-  // 从剪贴板读取（配合 iOS 实况文本：长按图片→全选→拷贝→点这里）
-  async function pasteFromClipboard() {
-    try {
-      if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('no api');
-      const t = await navigator.clipboard.readText();
-      if (!t || t.trim().length < 3) { toast('剪贴板里没有文字，先长按图片选字拷贝'); return; }
-      setPaste(t);
-      applyText(t, '已粘贴，');
-    } catch (e) {
-      toast('读不到剪贴板：请长按图片 → 全选 → 拷贝，再点「粘贴并解析」');
-    }
   }
 
   const cats = _dwgparsejs.CAT_ORDER.filter(k => summary.byCat[k] && summary.byCat[k].length > 0);
@@ -2812,42 +2942,20 @@ const MARK_COLOR = '#E11D48';
     React.createElement('div', null
       , React.createElement('div', { style: { marginTop: 4 },}
         , React.createElement('div', { className: "h1", style: { fontSize: 22 },}, "图纸")
-        , React.createElement('div', { className: "sub", style: { marginBottom: 0 },}, "粘贴或导入文字 → 自动解析出结构和重点"  )
+        , React.createElement('div', { className: "sub", style: { marginBottom: 0 },}, "拍照 → 识别 → 知识库解析"    )
       )
 
-      , React.createElement('input', { ref: fileRef, type: "file", accept: "image/*", style: { display: 'none' }, onChange: onFile,} )
-
-      , React.createElement('div', { className: "card", style: { marginTop: 12, borderColor: 'var(--accent)' },}
-        , React.createElement('div', { className: "row between" , style: { marginBottom: 6 },}
-          , React.createElement('strong', { style: { fontSize: 15 },}, "① 粘贴图纸文字" )
-          , React.createElement('span', { className: "tag ok" ,}, "推荐 · 最准"  )
-        )
-        , React.createElement('div', { className: "hint", style: { marginBottom: 10 },}, "相册里长按图纸 → 全选拷贝 → 粘到这里；或用「快捷指令」自动提取系统 OCR 文字。纸质图纸走这条路才准。"
-
-        )
-        , React.createElement('textarea', { className: "textarea", rows: 4, value: paste,
-          placeholder: '把图纸上的文字粘进来，例如：\nVACUUM RING - 2 -\nFIXED SUPPORT RING\n13890\nB1 筒节\n壳体 44.3t',
-          onChange: e => setPaste(e.target.value),} )
-        , React.createElement('div', { className: "row wrap" , style: { marginTop: 10 },}
-          , React.createElement('button', { className: "btn sm primary"  , onClick: pasteFromClipboard,}, "📋 粘贴并解析" )
-          , React.createElement('button', { className: "btn sm ghost"  , onClick: appendFromClipboard,}, "＋追加粘贴")
-          , React.createElement('button', { className: "btn sm plain"  , onClick: parsePaste,}, "重解析")
-          , React.createElement('button', { className: "btn sm plain"  , onClick: () => setPaste(''),}, "清空")
-        )
-      )
+      , React.createElement('input', { ref: fileRef, type: "file", accept: "image/*", capture: "environment", style: { display: 'none' }, onChange: onFile,} )
 
       , React.createElement('div', { className: "card", style: { marginTop: 12 },}
-        , React.createElement('div', { className: "row between" , style: { marginBottom: 8 },}
-          , React.createElement('strong', { style: { fontSize: 15 },}, "② 或者拍照识别" )
-          , React.createElement('span', { className: "tag warn" ,}, "仅适合截图/扫描件")
-        )
         , !img
-          ? React.createElement('button', { className: "btn primary block"  , onClick: pickFile,}, "📷 拍照 / 从相册选图纸"   )
+          ? React.createElement('button', { className: "btn primary block"  , onClick: pickFile,}, "📷 拍照 / 选图纸"   )
           : React.createElement('div', { className: "row wrap" ,}
               , React.createElement('button', { className: "btn sm" , onClick: pickFile,}, "换一张")
               , React.createElement('button', { className: "btn sm plain"  , onClick: () => { setImg(null); setOcred(null); setItems([]); setShapes([]); setTransLines([]); },}, "移除")
-              , ocred && React.createElement('span', { className: "small muted" ,}, ocred.image.origW, "×", ocred.image.origH)
+              , ocred && ocred.image && React.createElement('span', { className: "small muted" ,}, ocred.image.origW, "×", ocred.image.origH)
             )
+
         , React.createElement('div', { className: "grid2", style: { marginTop: 12 },}
           , React.createElement('div', null
             , React.createElement('span', { className: "label",}, "图纸语言")
@@ -2860,17 +2968,150 @@ const MARK_COLOR = '#E11D48';
             , React.createElement('span', { className: "label",}, "文字排布")
             , React.createElement('select', { className: "select", value: psm, onChange: e => setPsm(Number(e.target.value)),}
               , React.createElement('option', { value: 11,}, "分散标注")
+              , React.createElement('option', { value: 6,}, "成块文字")
               , React.createElement('option', { value: 3,}, "成段文字")
-              , React.createElement('option', { value: 6,}, "整块文字")
             )
           )
         )
-        , React.createElement('button', { className: "btn primary block"  , style: { marginTop: 12 }, onClick: doOcr, disabled: busy || !img,}
-          , busy ? React.createElement(React.Fragment, null, React.createElement('span', { className: "spin",} ), " " , status || '处理中') : (items.length ? '重新解析文字' : '解析文字')
+
+        , React.createElement('div', { className: "row between" , style: { marginTop: 12 },}
+          , React.createElement('span', { className: "label", style: { margin: 0 },}, "倾斜校正 " , rotate, "°")
+          , React.createElement('div', { className: "row",}
+            , React.createElement('button', { className: "btn sm plain"  , onClick: () => setRotate(Math.max(-8, rotate - 0.5)),}, "−")
+            , React.createElement('button', { className: "btn sm plain"  , onClick: () => setRotate(0),}, "0")
+            , React.createElement('button', { className: "btn sm plain"  , onClick: () => setRotate(Math.min(8, rotate + 0.5)),}, "＋")
+          )
+        )
+
+        , React.createElement('label', { className: "row between" , style: { marginTop: 10, alignItems: 'center' },}
+          , React.createElement('span', { className: "small",}, "高精度模式（锐化+二值化，慢一些）")
+          , React.createElement('input', { type: "checkbox", checked: hiAcc, style: { width: 22, height: 22 }, onChange: e => setHiAcc(e.target.checked),} )
+        )
+
+        , React.createElement('div', { className: "row wrap" , style: { marginTop: 12 },}
+          , React.createElement('button', { className: "btn primary grow"  , onClick: () => doOcrTiles(3, 3), disabled: busy || !img,}
+            , busy ? React.createElement(React.Fragment, null, React.createElement('span', { className: "spin",} ), " " , status || '处理中') : '分块识别（推荐）'
+          )
+        )
+        , React.createElement('div', { className: "row wrap" , style: { marginTop: 8 },}
+          , React.createElement('button', { className: "btn sm ghost"  , onClick: () => doOcrTiles(2, 2), disabled: busy || !img,}, "2×2 快" )
+          , React.createElement('button', { className: "btn sm ghost"  , onClick: () => doOcrTiles(4, 4), disabled: busy || !img,}, "4×4 更细" )
+          , React.createElement('button', { className: "btn sm plain"  , onClick: () => doOcr(true), disabled: busy || !img,}, "整页（字大时用）")
         )
         , busy && pct > 0 && React.createElement('div', { className: "progress", style: { marginTop: 10 },}, React.createElement('i', { style: { width: pct + '%' },} ))
-        , React.createElement('div', { className: "hint", style: { marginTop: 10 },}, "首次使用要下载识别引擎（约 5MB）与语言模型，建议 Wi-Fi。图片只在手机本地处理，不上传。"
+        , React.createElement('div', { className: "hint", style: { marginTop: 10 },}
+          , React.createElement('b', null, "整页识别只适合字大的图"), "。纸质图纸请切到「标注」→ 选「取字区」→ 框住标题栏/重量表/某一段，逐块识别，精度高很多。"
+        )
+      )
 
+      , React.createElement('div', { className: "card", style: { marginTop: 12 },}
+        , React.createElement('div', { className: "row between" , onClick: () => setShowEntry(!showEntry),}
+          , React.createElement('div', null
+            , React.createElement('strong', { style: { fontSize: 15 },}, "✍️ 手工录入关键项" )
+            , React.createElement('div', { className: "small muted" , style: { marginTop: 2 },}, "最准、图不出手机；填几项就能出完整报告")
+          )
+          , React.createElement('span', { className: "btn sm plain"  , style: { minWidth: 44 },}, showEntry ? '收起' : '展开')
+        )
+
+        , showEntry && (
+          React.createElement('div', { style: { marginTop: 12 },}
+            , React.createElement('div', { className: "grid2",}
+              , React.createElement('div', null
+                , React.createElement('span', { className: "label",}, "图号")
+                , React.createElement('input', { className: "input", value: entry.dwgNo, placeholder: "TP9000P0003",
+                  onChange: e => setEntry(Object.assign({}, entry, { dwgNo: e.target.value })),} )
+              )
+              , React.createElement('div', null
+                , React.createElement('span', { className: "label",}, "版次")
+                , React.createElement('input', { className: "input", value: entry.rev, placeholder: "A",
+                  onChange: e => setEntry(Object.assign({}, entry, { rev: e.target.value })),} )
+              )
+            )
+
+            , React.createElement('div', { className: "divider",} )
+            , React.createElement('div', { className: "small muted" , style: { marginBottom: 6 },}, "分段（每段一行）")
+            , entry.rows.map((r, i) => (
+              React.createElement('div', { key: i, style: { border: '1px solid var(--line)', borderRadius: 10, padding: 10, marginBottom: 8 },}
+                , React.createElement('div', { className: "row between" , style: { marginBottom: 8 },}
+                  , React.createElement('span', { className: "small", style: { fontWeight: 600 },}, "第 " , i + 1, " 段" )
+                  , entry.rows.length > 1 && (
+                    React.createElement('button', { className: "btn sm plain"  , onClick: () => {
+                      const rows = entry.rows.filter((_, j) => j !== i);
+                      setEntry(Object.assign({}, entry, { rows }));
+                    },}, "删除")
+                  )
+                )
+                , React.createElement('div', { className: "grid2",}
+                  , React.createElement('div', null
+                    , React.createElement('span', { className: "label",}, "段号")
+                    , React.createElement('input', { className: "input", value: r.block, placeholder: "A",
+                      onChange: e => {
+                        const rows = entry.rows.slice();
+                        rows[i] = Object.assign({}, rows[i], { block: e.target.value });
+                        setEntry(Object.assign({}, entry, { rows }));
+                      },} )
+                  )
+                  , React.createElement('div', null
+                    , React.createElement('span', { className: "label",}, "段长 mm" )
+                    , React.createElement('input', { className: "input", inputMode: "numeric", value: r.len, placeholder: "13890",
+                      onChange: e => {
+                        const rows = entry.rows.slice();
+                        rows[i] = Object.assign({}, rows[i], { len: e.target.value });
+                        setEntry(Object.assign({}, entry, { rows }));
+                      },} )
+                  )
+                )
+                , React.createElement('div', { style: { marginTop: 8 },}
+                  , React.createElement('span', { className: "label",}, "筒节（逗号分隔，如 A1,A2,A3）" )
+                  , React.createElement('input', { className: "input", value: r.courses, placeholder: "A1,A2,A3",
+                    onChange: e => {
+                      const rows = entry.rows.slice();
+                      rows[i] = Object.assign({}, rows[i], { courses: e.target.value });
+                      setEntry(Object.assign({}, entry, { rows }));
+                    },} )
+                )
+                , React.createElement('div', { className: "grid2", style: { marginTop: 8 },}
+                  , React.createElement('div', null
+                    , React.createElement('span', { className: "label",}, "真空环号")
+                    , React.createElement('input', { className: "input", value: r.rings, placeholder: "1 或 2,3,4,5"  ,
+                      onChange: e => {
+                        const rows = entry.rows.slice();
+                        rows[i] = Object.assign({}, rows[i], { rings: e.target.value });
+                        setEntry(Object.assign({}, entry, { rows }));
+                      },} )
+                  )
+                  , React.createElement('div', null
+                    , React.createElement('span', { className: "label",}, "重量 t" )
+                    , React.createElement('input', { className: "input", inputMode: "decimal", value: r.weight, placeholder: "117.4",
+                      onChange: e => {
+                        const rows = entry.rows.slice();
+                        rows[i] = Object.assign({}, rows[i], { weight: e.target.value });
+                        setEntry(Object.assign({}, entry, { rows }));
+                      },} )
+                  )
+                )
+              )
+            ))
+            , React.createElement('button', { className: "btn sm ghost block"   , onClick: () => setEntry(Object.assign({}, entry, {
+              rows: entry.rows.concat([{ block: '', len: '', courses: '', rings: '', weight: '' }])
+            })),}, "＋ 加一段" )
+
+            , React.createElement('div', { className: "divider",} )
+            , React.createElement('div', { className: "small muted" , style: { marginBottom: 6 },}, "图上还有哪些结构（勾选）")
+            , React.createElement('div', { className: "chips wrap" ,}
+              , [['fixed', '固定支撑环'], ['sliding', '滑动支撑环'], ['head', '封头'], ['cg', '重心'], ['hydro', '水压试验'], ['vacuum', '真空检漏']].map(([k, label]) => (
+                React.createElement('button', { key: k, className: 'chip' + (entry.feats[k] ? ' on' : ''),
+                  onClick: () => setEntry(Object.assign({}, entry, { feats: Object.assign({}, entry.feats, { [k]: !entry.feats[k] }) })),}
+                  , label
+                )
+              ))
+            )
+
+            , React.createElement('button', { className: "btn primary block"  , style: { marginTop: 12 }, onClick: buildFromEntry,}, "生成解析报告")
+            , React.createElement('div', { className: "hint", style: { marginTop: 8 },}, "填得越全，报告越准。留空的项会显示\"未识别\"，不影响其它结论。"
+
+            )
+          )
         )
       )
 
@@ -2885,10 +3126,6 @@ const MARK_COLOR = '#E11D48';
 
           , view === 'img' && img && (
             React.createElement('div', { className: "card",}
-              , React.createElement('div', { className: "hint", style: { marginBottom: 10 },}, "文字太小认不出来时，"
-                , React.createElement('b', null, "先放大"), "再长按。一次选不全就分几次：选一块 → 拷贝 →「＋追加粘贴」，直到选完。"   , React.createElement('br', null ), "更准的做法：用「备忘录 → 扫描文稿」拍，它会自动纠偏增强，再长按选字。"
-
-              )
               , React.createElement('div', { className: "row wrap" , style: { marginBottom: 10 },}
                 , [1, 1.5, 2, 3].map(z => (
                   React.createElement('button', { key: z, className: 'chip' + (zoom === z ? ' on' : ''), onClick: () => setZoom(z),}, z, "×")
@@ -2904,19 +3141,14 @@ const MARK_COLOR = '#E11D48';
             React.createElement('div', { className: "card",}
               , React.createElement('div', { className: "chips", style: { marginBottom: 8 },}
                 , TOOLS.map(t => (
-                  React.createElement('button', { key: t.id, className: 'chip' + (tool === t.id ? ' on' : ''),
-                    onClick: () => setTool(t.id),}, t.label)
+                  React.createElement('button', { key: t.id, className: 'chip' + (tool === t.id ? ' on' : ''), onClick: () => setTool(t.id),}, t.label)
                 ))
               )
-              , React.createElement('canvas', {
-                ref: canvasRef,
-                className: "draw-canvas",
-                onPointerDown: onDown,
-                onPointerMove: onMove,
-                onPointerUp: onUp,
+              , tool === 'region' && React.createElement('div', { className: "hint", style: { marginBottom: 8 },}, "在图上框住要识别的区域（如标题栏、重量表），松手即开始识别。")
+              , React.createElement('canvas', { ref: canvasRef, className: "draw-canvas",
+                onPointerDown: onDown, onPointerMove: onMove, onPointerUp: onUp,
                 onPointerCancel: () => setDraftBoth(null),
-                style: { width: '100%', borderRadius: 8, background: '#fff', display: 'block', touchAction: tool === 'view' ? 'auto' : 'none' },}
-              )
+                style: { width: '100%', borderRadius: 8, background: '#fff', display: 'block', touchAction: tool === 'view' ? 'auto' : 'none' },} )
               , React.createElement('div', { className: "row wrap" , style: { marginTop: 10 },}
                 , React.createElement('button', { className: "btn sm plain"  , onClick: () => setShapes(s => s.slice(0, -1)), disabled: !shapes.length,}, "撤销")
                 , React.createElement('button', { className: "btn sm plain"  , onClick: () => setShapes([]), disabled: !shapes.length,}, "清空标注")
@@ -2926,9 +3158,6 @@ const MARK_COLOR = '#E11D48';
                 , React.createElement('button', { className: "btn sm ghost"  , onClick: calibrate,}, "标定比例")
                 , mmPerPx && React.createElement('span', { className: "tag ok" ,}, "1px = "  , mmPerPx.toFixed(3), "mm")
               )
-              , React.createElement('div', { className: "hint", style: { marginTop: 8 },}, "「测距」量两点的像素距离，标定比例后直接显示毫米。切到「查看」才能拖动畫面。"
-
-              )
             )
           )
 
@@ -2936,26 +3165,14 @@ const MARK_COLOR = '#E11D48';
             React.createElement(React.Fragment, null
               , React.createElement('div', { className: "row wrap" , style: { marginBottom: 10 },}
                 , React.createElement('button', { className: "btn sm primary"  , onClick: copyReport,}, "复制完整报告")
-                , React.createElement('button', { className: "btn sm ghost"  , onClick: () => setView('mark'),}, "看标注图")
+                , React.createElement('button', { className: "btn sm ghost"  , onClick: () => setView('mark'),}, "去框选下一块")
               )
 
               , report.stats.unusable && (
                 React.createElement('div', { className: "card", style: { borderColor: 'var(--danger)' },}
-                  , React.createElement('div', { style: { fontWeight: 700, color: 'var(--danger)', marginBottom: 6 },}, "⚠ 这张图识别不可信，报告仅供参考"
-
-                  )
-                  , React.createElement('div', { className: "small", style: { lineHeight: 1.75 },}, "共识别 "
-                     , report.stats.units, " 个文字块，其中只有 "  , React.createElement('b', null, report.stats.trusted), " 个达到可用置信度， 另有 "
-                     , report.stats.rejected, " 个因太模糊被丢弃。"
-                    , React.createElement('br', null ), "原因通常是：整张图纸拍进一张照片，字太小（每个字不到 10 像素），放大也无法恢复细节。"
-
-                  )
-                  , React.createElement('div', { className: "divider",} )
-                  , React.createElement('div', { className: "small muted" , style: { marginBottom: 6 },}, "怎么拍才能读出来")
-                  , React.createElement('div', { className: "small", style: { lineHeight: 1.8 },}, "1) 靠近拍，一次只拍一块——标题栏、某个总段、某张重量表，让它占满画面"
-                     , React.createElement('br', null ), "2) 拍正、别歪，光线均匀、别反光"
-                     , React.createElement('br', null ), "3) 同一屏尽量少放字，字高 ≥ 30 像素时识别才稳"
-                        , React.createElement('br', null ), "4) 有 PDF/CAD 原文件的，直接把文字复制粘贴进来（下面的粘贴框），那样最准"
+                  , React.createElement('div', { style: { fontWeight: 700, color: 'var(--danger)', marginBottom: 6 },}, "⚠ 识别到的可用文字太少" )
+                  , React.createElement('div', { className: "small", style: { lineHeight: 1.75 },}, "共 "
+                     , report.stats.units, " 条，其中 "  , report.stats.trusted, " 条可信。 纸质图纸请用「取字区」逐块框选识别；拍照时靠近、拍正、避免反光。"
 
                   )
                 )
@@ -2965,24 +3182,21 @@ const MARK_COLOR = '#E11D48';
                 , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "图纸信息")
                 , React.createElement('div', { className: "small",}, "图号：", report.dwgNo || '未识别', "　版次：", report.rev || '未识别')
                 , React.createElement('div', { className: "row wrap" , style: { marginTop: 8 },}
-                  , React.createElement('span', { className: "tag",}, "文字块 " , report.stats.units)
+                  , React.createElement('span', { className: "tag",}, "文字 " , report.stats.units)
                   , React.createElement('span', { className: 'tag ' + (report.stats.trusted < 8 ? 'bad' : 'ok'),}, "可信 " , report.stats.trusted)
                   , React.createElement('span', { className: "tag ok" ,}, "校验通过 " , report.stats.ok)
                   , report.stats.warn > 0 && React.createElement('span', { className: "tag warn" ,}, "待核 " , report.stats.warn)
-                  , report.stats.low > 0 && React.createElement('span', { className: "tag warn" ,}, "存疑 " , report.stats.low)
                 )
               )
 
               , React.createElement('div', { className: "card",}
-                , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "这张图是什么")
+                , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "这张图怎么读")
                 , React.createElement('div', { style: { fontWeight: 600, marginBottom: 6 },}, report.guide.label)
                 , React.createElement('div', { className: "small", style: { lineHeight: 1.75 },}, report.guide.what)
                 , React.createElement('div', { className: "divider",} )
                 , React.createElement('div', { className: "small muted" , style: { marginBottom: 6 },}, "读图顺序")
                 , report.guide.steps.map((st, i) => (
-                  React.createElement('div', { className: "small", key: i, style: { lineHeight: 1.75, paddingLeft: 14, textIndent: -14 },}
-                    , i + 1, ") " , st
-                  )
+                  React.createElement('div', { className: "small", key: i, style: { lineHeight: 1.75, paddingLeft: 14, textIndent: -14 },}, i + 1, ") " , st)
                 ))
                 , report.guide.qc && report.guide.qc.length > 0 && (
                   React.createElement(React.Fragment, null
@@ -2995,50 +3209,46 @@ const MARK_COLOR = '#E11D48';
                 )
               )
 
-              , React.createElement('div', { className: "card",}
-                , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "结构清单")
-                , report.blocks.length === 0 && React.createElement('div', { className: "small muted" ,}, "未识别到分段结构（可能需要重拍或提高清晰度）")
-                , report.blocks.map(b => (
-                  React.createElement('div', { key: b.block, style: { padding: '8px 0', borderBottom: '0.5px solid var(--line)' },}
-                    , React.createElement('div', { style: { fontWeight: 600 },}, b.block, " 段"
-                      , b.weightSum != null && React.createElement('span', { className: "tag ok" , style: { marginLeft: 8 },}, b.weightSum, "t")
-                    )
-                    , React.createElement('div', { className: "small", style: { color: 'var(--muted)', marginTop: 3 },}
-                      , b.courses.length ? '筒节 ' + b.courses.join(' / ') : '筒节未识别'
-                      , b.rings.length ? '　·　真空环 VR-' + b.rings.join('、VR-') : ''
-                    )
-                  )
-                ))
-                , report.rings.length > 0 && (
-                  React.createElement('div', { className: "small", style: { marginTop: 8, color: 'var(--muted)' },}
-                    , report.rings.map(r => 'VR-' + r.ring + (r.course ? '→' + r.course : '→?')).join('　')
-                  )
-                )
-              )
-
-              , React.createElement('div', { className: "card",}
-                , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "技术参数（由图上数字推算）")
-                , report.derived.perBlock.map(b => (
-                  React.createElement('div', { key: b.block, style: { padding: '7px 0', borderBottom: '0.5px solid var(--line)' },}
-                    , React.createElement('div', { className: "row between" ,}
-                      , React.createElement('strong', { style: { fontSize: 14 },}, b.block, " 段" )
-                      , React.createElement('span', { className: "small muted" ,}
-                        , b.length ? b.length + 'mm' : '', b.courses ? '　' + b.courses + '节' : '', b.rings ? '　' + b.rings + '环' : '', b.weight ? '　' + b.weight + 't' : ''
+              , report.blocks.length > 0 && (
+                React.createElement('div', { className: "card",}
+                  , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "结构清单")
+                  , report.blocks.map(b => (
+                    React.createElement('div', { key: b.block, style: { padding: '8px 0', borderBottom: '0.5px solid var(--line)' },}
+                      , React.createElement('div', { style: { fontWeight: 600 },}, b.block, " 段"
+                        , b.weightSum != null && React.createElement('span', { className: "tag ok" , style: { marginLeft: 8 },}, b.weightSum, "t")
+                      )
+                      , React.createElement('div', { className: "small", style: { color: 'var(--muted)', marginTop: 3 },}
+                        , b.courses.length ? '筒节 ' + b.courses.join(' / ') : '筒节未识别'
+                        , b.rings.length ? '　·　真空环 VR-' + b.rings.join('、VR-') : ''
                       )
                     )
-                    , b.unitWeight != null && (
-                      React.createElement('div', { className: "small", style: { color: 'var(--muted)', marginTop: 2 },}, "单位长度重量 " , b.unitWeight, " t/m" )
+                  ))
+                  , report.rings.length > 0 && (
+                    React.createElement('div', { className: "small", style: { marginTop: 8, color: 'var(--muted)' },}
+                      , report.rings.map(r => 'VR-' + r.ring + (r.course ? '→' + r.course : '→?')).join('　')
                     )
-                  )
-                ))
-                , report.derived.totalWeight > 0 && (
-                  React.createElement('div', { className: "small", style: { marginTop: 8, color: 'var(--muted)' },}, "合计 "
-                     , report.derived.totalWeight, "t", report.derived.totalLength ? '　总长 ' + report.derived.totalLength + 'mm' : ''
                   )
                 )
               )
 
-              , report.derived.findings && report.derived.findings.length > 0 && (
+              , report.derived && report.derived.perBlock.length > 0 && (
+                React.createElement('div', { className: "card",}
+                  , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "技术参数（推算）")
+                  , report.derived.perBlock.map(b => (
+                    React.createElement('div', { key: b.block, style: { padding: '7px 0', borderBottom: '0.5px solid var(--line)' },}
+                      , React.createElement('div', { className: "row between" ,}
+                        , React.createElement('strong', { style: { fontSize: 14 },}, b.block, " 段" )
+                        , React.createElement('span', { className: "small muted" ,}
+                          , b.length ? b.length + 'mm' : '', b.courses ? '　' + b.courses + '节' : '', b.rings ? '　' + b.rings + '环' : '', b.weight ? '　' + b.weight + 't' : ''
+                        )
+                      )
+                      , b.unitWeight != null && React.createElement('div', { className: "small", style: { color: 'var(--muted)', marginTop: 2 },}, "单位长度重量 " , b.unitWeight, " t/m" )
+                    )
+                  ))
+                )
+              )
+
+              , report.derived && report.derived.findings.length > 0 && (
                 React.createElement('div', { className: "card",}
                   , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "由数值推导的判断")
                   , report.derived.findings.map((f, i) => (
@@ -3056,10 +3266,9 @@ const MARK_COLOR = '#E11D48';
                 , report.checks.map((c, i) => (
                   React.createElement('div', { key: i, style: { padding: '8px 0', borderBottom: i < report.checks.length - 1 ? '0.5px solid var(--line)' : 'none' },}
                     , React.createElement('div', { className: "row", style: { alignItems: 'flex-start' },}
-                      , React.createElement('span', { style: {
-                        flex: 'none', width: 18, textAlign: 'center', fontWeight: 700,
-                        color: c.level === 'ok' ? 'var(--ok)' : c.level === 'warn' ? 'var(--danger)' : 'var(--muted)'
-                      },}, c.level === 'ok' ? '✓' : c.level === 'warn' ? '!' : '·')
+                      , React.createElement('span', { style: { flex: 'none', width: 18, textAlign: 'center', fontWeight: 700, color: c.level === 'ok' ? 'var(--ok)' : c.level === 'warn' ? 'var(--danger)' : 'var(--muted)' },}
+                        , c.level === 'ok' ? '✓' : c.level === 'warn' ? '!' : '·'
+                      )
                       , React.createElement('div', { className: "grow",}
                         , React.createElement('div', { style: { fontWeight: 600, fontSize: 14 },}, c.title)
                         , React.createElement('div', { className: "small", style: { color: 'var(--muted)', marginTop: 2, lineHeight: 1.65 },}, c.detail)
@@ -3080,9 +3289,7 @@ const MARK_COLOR = '#E11D48';
                       React.createElement('div', { className: "card", key: h.rule.id,}
                         , React.createElement('div', { style: { fontWeight: 700, fontSize: 15.5, marginBottom: 4 },}, h.rule.title)
                         , React.createElement('div', { className: "small muted" , style: { marginBottom: 10 },}, "依据：", h.evidence.join('、'))
-                        , h.rule.what && (
-                          React.createElement('div', { className: "small", style: { lineHeight: 1.8, marginBottom: 10 },}, h.rule.what)
-                        )
+                        , h.rule.what && React.createElement('div', { className: "small", style: { lineHeight: 1.8, marginBottom: 10 },}, h.rule.what)
                         , [['controls', '制作 / 装配控制点', 'var(--text)'], ['inspections', '检验项目与方法', 'var(--ok)'], ['defects', '常见问题', 'var(--danger)'], ['standards', '标准 / 文件方向', 'var(--muted)']].map(([key, label, color]) => (
                           h.rule[key] && h.rule[key].length > 0 && (
                             React.createElement('div', { key: key, style: { marginBottom: 10 },}
@@ -3094,7 +3301,7 @@ const MARK_COLOR = '#E11D48';
                           )
                         ))
                         , h.rule.ask && h.rule.ask.length > 0 && (
-                          React.createElement('div', { style: { marginTop: 4 },}
+                          React.createElement('div', null
                             , React.createElement('div', { className: "small", style: { fontWeight: 600, color: 'var(--muted)', marginBottom: 4 },}, "该问的问题")
                             , h.rule.ask.map((q, i) => (
                               React.createElement('div', { key: i, className: "small", style: { color: 'var(--accent)', lineHeight: 1.75 },}, "？ " , q)
@@ -3108,7 +3315,10 @@ const MARK_COLOR = '#E11D48';
               })
 
               , React.createElement('div', { className: "section-title",}, "图上写了什么")
-              , cats.length === 0 && React.createElement('div', { className: "hint",}, "还没解析出文字。")
+              , React.createElement('div', { className: "row wrap" , style: { marginBottom: 10 },}
+                , React.createElement('button', { className: "btn sm ghost"  , onClick: copyTSVAll,}, "复制全部（Excel）")
+              )
+              , cats.length === 0 && React.createElement('div', { className: "hint",}, "还没识别出文字。")
               , cats.map(k => (
                 React.createElement('div', { className: "card", key: k,}
                   , React.createElement('div', { className: "row", style: { marginBottom: 8 },}
@@ -3128,7 +3338,7 @@ const MARK_COLOR = '#E11D48';
                 )
               ))
 
-              , React.createElement('div', { className: "hint", style: { marginTop: 4 },}, "结构归属是按文字位置推断的；校验项是自动比对结果，需你结合原图确认。重点清单来自规则库，判据以规格书和 ITP 为准。"
+              , React.createElement('div', { className: "hint", style: { marginTop: 4 },}, "结论来自规则知识库 + 数值核算，需你结合原图与规格书确认。"
 
               )
             )
@@ -3138,11 +3348,9 @@ const MARK_COLOR = '#E11D48';
             React.createElement('div', { className: "card",}
               , React.createElement('div', { className: "row wrap" , style: { marginBottom: 10 },}
                 , React.createElement('button', { className: "btn sm primary"  , onClick: translateAll, disabled: busy || !items.length,}, busy ? '翻译中…' : '逐行翻译')
-                , React.createElement('button', { className: "btn sm ghost"  , onClick: copyAllTrans, disabled: !transLines.length,}, "复制全部")
               )
-              , busy && pct > 0 && React.createElement('div', { className: "progress", style: { marginTop: 4, marginBottom: 8 },}, React.createElement('i', { style: { width: pct + '%' },} ))
-              , !items.length && React.createElement('div', { className: "hint",}, "先解析文字，再逐行翻译。")
-              , (transLines.length ? transLines : (ocred ? ocred.lines.map(s => ({ src: s, dst: '', terms: _glossaryjs.findTerms.call(void 0, s) })) : [])).map((l, i) => (
+              , !items.length && React.createElement('div', { className: "hint",}, "先识别文字再翻译。")
+              , (transLines.length ? transLines : (ocred ? (ocred.lines || []).map(s => ({ src: s, dst: '', terms: _glossaryjs.findTerms.call(void 0, s) })) : [])).map((l, i) => (
                 React.createElement('div', { className: "ocr-line", key: i,}
                   , React.createElement('div', { className: "src",}, l.src
                     , l.terms && l.terms.length > 0 && (
@@ -3156,12 +3364,11 @@ const MARK_COLOR = '#E11D48';
           )
         )
       )
-
     )
   );
 } exports.default = Drawing;
 
-}, map: {"../lib/ocr.js":"lib/ocr.js","../lib/translate.js":"lib/translate.js","../lib/dwgparse.js":"lib/dwgparse.js","../data/glossary.js":"data/glossary.js","../lib/report.js":"lib/report.js","../lib/textclean.js":"lib/textclean.js","../data/knowledge.js":"data/knowledge.js","../lib/store.js":"lib/store.js"} };
+}, map: {"../lib/ocr.js":"lib/ocr.js","../lib/translate.js":"lib/translate.js","../lib/dwgparse.js":"lib/dwgparse.js","../data/glossary.js":"data/glossary.js","../lib/report.js":"lib/report.js","../data/knowledge.js":"data/knowledge.js","../lib/store.js":"lib/store.js"} };
 __mods["lib/ocr.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 图纸文字识别（OCR）：用 tesseract.js，在本地 WebAssembly 里跑，图片不出手机
 const BASES = [
   'https://unpkg.com/tesseract.js@5.1.1',
@@ -3228,7 +3435,7 @@ function loadImage(src) {
   const img = await loadImage(dataUrl);
   const origW = img.naturalWidth || img.width;
   const origH = img.naturalHeight || img.height;
-  const maxSide = opts.maxSide || 2300;
+  const maxSide = opts.maxSide || 3600;
   let w = origW;
   let h = origH;
   const longest = Math.max(w, h);
@@ -3275,6 +3482,46 @@ function loadImage(src) {
     px[i] = px[i + 1] = px[i + 2] = v;
     px[i + 3] = 255;
   }
+
+  // 锐化（3x3 拉普拉斯），让笔画边界更清楚，对照片模糊有效
+  if (opts.sharpen !== false) {
+    const src = new Uint8ClampedArray(px);
+    const w4 = w * 4;
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const i = (y * w + x) * 4;
+        const c = src[i] * 5 - src[i - 4] - src[i + 4] - src[i - w4] - src[i + w4];
+        const v = c < 0 ? 0 : c > 255 ? 255 : c;
+        px[i] = px[i + 1] = px[i + 2] = v;
+      }
+    }
+  }
+
+  // Otsu 二值化（可选）：照片阴影/低对比时效果明显
+  if (opts.binarize) {
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < px.length; i += 4) hist[px[i]]++;
+    const total = px.length / 4;
+    let sum = 0;
+    for (let i = 0; i < 256; i++) sum += i * hist[i];
+    let sumB = 0, wB = 0, maxVar = -1, thr = 128;
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t];
+      if (!wB) continue;
+      const wF = total - wB;
+      if (!wF) break;
+      sumB += t * hist[t];
+      const mB = sumB / wB;
+      const mF = (sum - sumB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > maxVar) { maxVar = between; thr = t; }
+    }
+    for (let i = 0; i < px.length; i += 4) {
+      const v = px[i] > thr ? 255 : 0;
+      px[i] = px[i + 1] = px[i + 2] = v;
+    }
+  }
+
   ctx.putImageData(data, 0, 0);
   return { url: c.toDataURL('image/png'), width: w, height: h, origW, origH, inverted: invert };
 } exports.preprocess = preprocess;
@@ -3304,7 +3551,12 @@ function cleanLines(text) {
   const base = await ensureLib(onProgress);
 
   onProgress('正在处理图片…');
-  const prepared = await preprocess(dataUrl, { invert: opts.invert });
+  const prepared = await preprocess(dataUrl, {
+    invert: opts.invert,
+    binarize: opts.binarize,
+    maxSide: opts.maxSide,
+    sharpen: opts.sharpen
+  });
 
   if (!worker || workerLang !== lang) {
     if (worker) {
@@ -4567,41 +4819,6 @@ __mods["lib/derive.js"] = { fn: function(module, exports, require){ var React = 
     findings
   };
 } exports.deriveAll = deriveAll;
-
-}, map: {} };
-__mods["lib/textclean.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 清洗 OCR / 快捷指令提取出来的文字：修断词、错符号、杂质行
- function cleanOcrText(raw) {
-  let s = String(raw || '').replace(/\r/g, '');
-  const out = [];
-  for (let line of s.split('\n')) {
-    let t = line.trim();
-    if (!t) continue;
-    // 只保留有实义字符的行
-    if (!/[A-Za-z0-9\u4e00-\u9fff]/.test(t)) continue;
-    // OCR 常把 - 认成 = ~ 等（VACUUM RING = 2t → VACUUM RING - 2）
-    t = t.replace(/([A-Za-z])\s*[=~_]\s*(\d)/g, '$1 - $2');
-    // 数字被空格断开：66. 1t / 66 . 1t / 66. 1 t → 66.1t
-    t = t.replace(/(\d)\s*\.\s*(\d)/g, '$1.$2');
-    t = t.replace(/(\d)\s+(\.\d)/g, '$1$2');
-    t = t.replace(/(\d)\s+(\d{2,})/g, '$1$2');
-    // 去掉行首行尾的杂符
-    t = t.replace(/^[^A-Za-z0-9\u4e00-\u9fff(]+/, '').replace(/[|_~`^\\]+$/g, '').trim();
-    // 单字符噪声行丢掉（除非是 A/B/C 这种代号）
-    if (t.length === 1 && !/[A-C]/i.test(t)) continue;
-    // 连续空白压成一个
-    t = t.replace(/\s{2,}/g, ' ');
-    if (t.length < 2) continue;
-    out.push(t);
-  }
-  // 去重但保留顺序
-  const seen = new Set();
-  return out.filter(t => {
-    const k = t.toLowerCase();
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  }).join('\n');
-} exports.cleanOcrText = cleanOcrText;
 
 }, map: {} };
 __mods["screens/Dict.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _react = require('react');

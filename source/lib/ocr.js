@@ -64,7 +64,7 @@ export async function preprocess(dataUrl, opts = {}) {
   const img = await loadImage(dataUrl);
   const origW = img.naturalWidth || img.width;
   const origH = img.naturalHeight || img.height;
-  const maxSide = opts.maxSide || 2300;
+  const maxSide = opts.maxSide || 3600;
   let w = origW;
   let h = origH;
   const longest = Math.max(w, h);
@@ -111,6 +111,46 @@ export async function preprocess(dataUrl, opts = {}) {
     px[i] = px[i + 1] = px[i + 2] = v;
     px[i + 3] = 255;
   }
+
+  // 锐化（3x3 拉普拉斯），让笔画边界更清楚，对照片模糊有效
+  if (opts.sharpen !== false) {
+    const src = new Uint8ClampedArray(px);
+    const w4 = w * 4;
+    for (let y = 1; y < h - 1; y++) {
+      for (let x = 1; x < w - 1; x++) {
+        const i = (y * w + x) * 4;
+        const c = src[i] * 5 - src[i - 4] - src[i + 4] - src[i - w4] - src[i + w4];
+        const v = c < 0 ? 0 : c > 255 ? 255 : c;
+        px[i] = px[i + 1] = px[i + 2] = v;
+      }
+    }
+  }
+
+  // Otsu 二值化（可选）：照片阴影/低对比时效果明显
+  if (opts.binarize) {
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < px.length; i += 4) hist[px[i]]++;
+    const total = px.length / 4;
+    let sum = 0;
+    for (let i = 0; i < 256; i++) sum += i * hist[i];
+    let sumB = 0, wB = 0, maxVar = -1, thr = 128;
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t];
+      if (!wB) continue;
+      const wF = total - wB;
+      if (!wF) break;
+      sumB += t * hist[t];
+      const mB = sumB / wB;
+      const mF = (sum - sumB) / wF;
+      const between = wB * wF * (mB - mF) * (mB - mF);
+      if (between > maxVar) { maxVar = between; thr = t; }
+    }
+    for (let i = 0; i < px.length; i += 4) {
+      const v = px[i] > thr ? 255 : 0;
+      px[i] = px[i + 1] = px[i + 2] = v;
+    }
+  }
+
   ctx.putImageData(data, 0, 0);
   return { url: c.toDataURL('image/png'), width: w, height: h, origW, origH, inverted: invert };
 }
@@ -140,7 +180,12 @@ export async function runOcr(dataUrl, opts = {}) {
   const base = await ensureLib(onProgress);
 
   onProgress('正在处理图片…');
-  const prepared = await preprocess(dataUrl, { invert: opts.invert });
+  const prepared = await preprocess(dataUrl, {
+    invert: opts.invert,
+    binarize: opts.binarize,
+    maxSide: opts.maxSide,
+    sharpen: opts.sharpen
+  });
 
   if (!worker || workerLang !== lang) {
     if (worker) {

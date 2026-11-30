@@ -1,22 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
-import { runOcr } from '../lib/ocr.js';
+import { runOcr, preprocess } from '../lib/ocr.js';
 import { translateLines } from '../lib/translate.js';
 import { CATS, CAT_ORDER, annotate, summarize, toTSV } from '../lib/dwgparse.js';
 import { findTerms } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
-import { cleanOcrText } from '../lib/textclean.js';
 import { LEVELS } from '../data/knowledge.js';
 import { copyText } from '../lib/store.js';
 
 const VIEWS = [
   { id: 'img', label: '看图' },
   { id: 'mark', label: '标注' },
-  { id: 'report', label: '解析报告' },
+  { id: 'report', label: '解析' },
   { id: 'trans', label: '翻译' }
 ];
 
 const TOOLS = [
-  { id: 'view', label: '查看' },
+  { id: 'view', label: '平移' },
+  { id: 'region', label: '取字区' },
   { id: 'box', label: '框选' },
   { id: 'arrow', label: '箭头' },
   { id: 'text', label: '文字' },
@@ -36,6 +36,9 @@ export default function Drawing({ toast }) {
   const [lang, setLang] = useState('eng');
   const [psm, setPsm] = useState(11);
   const [invert, setInvert] = useState('auto');
+  const [rotate, setRotate] = useState(0);
+  const [hiAcc, setHiAcc] = useState(true);
+  const [zoom, setZoom] = useState(1);
   const [catOn, setCatOn] = useState(() => {
     const o = {};
     CAT_ORDER.forEach(k => { o[k] = k !== 'note' && k !== 'bom'; });
@@ -43,34 +46,16 @@ export default function Drawing({ toast }) {
   });
   const [showLowOnly, setShowLowOnly] = useState(false);
   const [transLines, setTransLines] = useState([]);
-  const [paste, setPaste] = useState('');
-
-  // 标注
   const [tool, setTool] = useState('view');
   const [shapes, setShapes] = useState([]);
   const [draft, setDraft] = useState(null);
   const [mmPerPx, setMmPerPx] = useState(null);
-  const [zoom, setZoom] = useState(1);
-
-  useEffect(() => {
-    try {
-      const sp = new URLSearchParams(location.search);
-      const t = sp.get('text') || sp.get('paste');
-      if (t && t.length > 3) {
-        const decoded = decodeURIComponent(t);
-        setPaste(decoded);
-        const lines = cleanOcrText(decoded).split('\n').filter(x => x.length > 1);
-        if (lines.length) {
-          const units = lines.map(x => ({ text: x, conf: 92, box: null }));
-          setItems(annotate(units));
-          setOcred({ lines, words: units, lineBoxes: units, image: null, confidence: null });
-          setTransLines(lines.map(src => ({ src, dst: '', terms: findTerms(src), state: 'paste' })));
-          setView('report');
-          setTimeout(() => toast('已从快捷指令导入 ' + lines.length + ' 行文字'), 300);
-        }
-      }
-    } catch (e) {}
-  }, []);
+  const [entry, setEntry] = useState({
+    dwgNo: '', rev: '',
+    rows: [{ block: 'A', len: '', courses: '', rings: '', weight: '' }],
+    feats: { fixed: false, sliding: false, head: false, cg: false, hydro: false, vacuum: false }
+  });
+  const [showEntry, setShowEntry] = useState(false);
 
   const fileRef = useRef(null);
   const canvasRef = useRef(null);
@@ -94,19 +79,18 @@ export default function Drawing({ toast }) {
     if (!im) return null;
     const maxW = 1700;
     const ratio = Math.min(1, maxW / im.naturalWidth);
-    return {
-      w: Math.max(1, Math.round(im.naturalWidth * ratio)),
-      h: Math.max(1, Math.round(im.naturalHeight * ratio))
-    };
+    return { w: Math.max(1, Math.round(im.naturalWidth * ratio)), h: Math.max(1, Math.round(im.naturalHeight * ratio)) };
   }
 
   function drawShape(ctx, s) {
     const col = s.color || MARK_COLOR;
-    ctx.strokeStyle = col;
-    ctx.fillStyle = col;
-    ctx.lineWidth = 3;
-    ctx.setLineDash([]);
-    if (s.type === 'box') {
+    ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 3; ctx.setLineDash([]);
+    if (s.type === 'region') {
+      ctx.setLineDash([6, 4]);
+      ctx.fillStyle = col + '18';
+      ctx.fillRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
+      ctx.strokeRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
+    } else if (s.type === 'box') {
       ctx.strokeRect(s.x0, s.y0, s.x1 - s.x0, s.y1 - s.y0);
     } else if (s.type === 'arrow') {
       const a = Math.atan2(s.y1 - s.y0, s.x1 - s.x0);
@@ -119,9 +103,7 @@ export default function Drawing({ toast }) {
       ctx.closePath(); ctx.fill();
     } else if (s.type === 'measure') {
       ctx.beginPath(); ctx.moveTo(s.x0, s.y0); ctx.lineTo(s.x1, s.y1); ctx.stroke();
-      [[s.x0, s.y0], [s.x1, s.y1]].forEach(([x, y]) => {
-        ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill();
-      });
+      [[s.x0, s.y0], [s.x1, s.y1]].forEach(([x, y]) => { ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill(); });
       const dx = s.x1 - s.x0, dy = s.y1 - s.y0;
       const px = Math.sqrt(dx * dx + dy * dy);
       const label = mmPerPx ? (px * mmPerPx).toFixed(0) + ' mm' : px.toFixed(0) + ' px';
@@ -130,15 +112,13 @@ export default function Drawing({ toast }) {
       const lx = (s.x0 + s.x1) / 2, ly = (s.y0 + s.y1) / 2;
       ctx.fillStyle = 'rgba(255,255,255,0.92)';
       ctx.fillRect(lx - tw / 2 - 4, ly - 20, tw + 8, 20);
-      ctx.fillStyle = col;
-      ctx.fillText(label, lx - tw / 2, ly - 5);
+      ctx.fillStyle = col; ctx.fillText(label, lx - tw / 2, ly - 5);
     } else if (s.type === 'text') {
       ctx.font = 'bold 17px -apple-system, system-ui';
       const tw = ctx.measureText(s.text).width;
       ctx.fillStyle = 'rgba(255,255,255,0.92)';
       ctx.fillRect(s.x0 - 3, s.y0 - 18, tw + 8, 24);
-      ctx.fillStyle = col;
-      ctx.fillText(s.text, s.x0, s.y0);
+      ctx.fillStyle = col; ctx.fillText(s.text, s.x0, s.y0);
     }
   }
 
@@ -164,8 +144,7 @@ export default function Drawing({ toast }) {
         const col = CATS[it.cat] ? CATS[it.cat].color : '#888';
         const x = b.x0 * sx, y = b.y0 * sy;
         const bw = (b.x1 - b.x0) * sx, bh = (b.y1 - b.y0) * sy;
-        ctx.lineWidth = lw;
-        ctx.strokeStyle = col;
+        ctx.lineWidth = lw; ctx.strokeStyle = col;
         ctx.setLineDash(it.conf < 60 ? [4, 3] : []);
         ctx.fillStyle = col + '18';
         ctx.fillRect(x, y, bw, bh);
@@ -177,30 +156,23 @@ export default function Drawing({ toast }) {
     if (draft) drawShape(ctx, draft);
   }
 
-  // ── 指针交互 ──
   function pt(e) {
     const cv = canvasRef.current;
     const r = cv.getBoundingClientRect();
-    const sx = cv.width / r.width;
-    const sy = cv.height / r.height;
-    return { x: (e.clientX - r.left) * sx, y: (e.clientY - r.top) * sy };
+    return { x: (e.clientX - r.left) * (cv.width / r.width), y: (e.clientY - r.top) * (cv.height / r.height) };
   }
 
   function onDown(e) {
     if (tool === 'view') return;
     e.preventDefault();
-    cv_focus(e);
     const p = pt(e);
     if (tool === 'text') {
       const t = prompt('输入标注文字');
-      if (t && t.trim()) {
-        setShapes(s => s.concat([{ id: ++shapeId.current, type: 'text', x0: p.x, y0: p.y, text: t.trim(), color: MARK_COLOR }]));
-      }
+      if (t && t.trim()) setShapes(s => s.concat([{ id: ++shapeId.current, type: 'text', x0: p.x, y0: p.y, text: t.trim(), color: MARK_COLOR }]));
       return;
     }
     setDraftBoth({ type: tool, x0: p.x, y0: p.y, x1: p.x, y1: p.y, color: MARK_COLOR });
   }
-
   function onMove(e) {
     const d = draftRef.current;
     if (!d) return;
@@ -208,7 +180,6 @@ export default function Drawing({ toast }) {
     const p = pt(e);
     setDraftBoth(Object.assign({}, d, { x1: p.x, y1: p.y }));
   }
-
   function onUp(e) {
     const d = draftRef.current;
     if (!d) return;
@@ -217,12 +188,181 @@ export default function Drawing({ toast }) {
     const s = Object.assign({}, d, { x1: p.x, y1: p.y });
     setDraftBoth(null);
     const dx = s.x1 - s.x0, dy = s.y1 - s.y0;
+    if (s.type === 'region') {
+      if (Math.abs(dx) < 20 || Math.abs(dy) < 20) { toast('区域太小，重新框一下'); return; }
+      ocrRegion(s);
+      return;
+    }
     if (Math.sqrt(dx * dx + dy * dy) < 8 && s.type !== 'box') return;
     if (s.type === 'box' && (Math.abs(dx) < 6 || Math.abs(dy) < 6)) return;
     setShapes(prev => prev.concat([Object.assign({}, s, { id: ++shapeId.current })]));
   }
 
-  function cv_focus(e) { try { e.currentTarget.setPointerCapture && e.currentTarget.setPointerCapture(e.pointerId); } catch (err) {} }
+  // 把整图按角度转正，作为分块识别的底图
+  function sourceCanvas(im, deg) {
+    if (!deg) return im;
+    const rad = deg * Math.PI / 180;
+    const w = im.naturalWidth, h = im.naturalHeight;
+    const c = document.createElement('canvas');
+    const s = Math.abs(Math.sin(rad)), co = Math.abs(Math.cos(rad));
+    c.width = Math.round(w * co + h * s);
+    c.height = Math.round(h * co + w * s);
+    const x = c.getContext('2d');
+    x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+    x.translate(c.width / 2, c.height / 2);
+    x.rotate(rad);
+    x.imageSmoothingQuality = 'high';
+    x.drawImage(im, -w / 2, -h / 2);
+    return c;
+  }
+
+  // 合并去重：文字相同且位置接近的只留置信度高的
+  function dedupe(list) {
+    const out = [];
+    for (const it of list) {
+      const cx = (it.box.x0 + it.box.x1) / 2, cy = (it.box.y0 + it.box.y1) / 2;
+      const dup = out.find(o => {
+        if (o.text.toLowerCase() !== it.text.toLowerCase()) return false;
+        const ox = (o.box.x0 + o.box.x1) / 2, oy = (o.box.y0 + o.box.y1) / 2;
+        const d = Math.hypot(o._cx - cx, o._cy - cy);
+        return d < Math.max(o.box.x1 - o.box.x0, it.box.x1 - it.box.x0) * 1.5;
+      });
+      if (dup) { if (it.conf > dup.conf) { dup.conf = it.conf; dup.box = it.box; } continue; }
+      out.push(Object.assign({}, it, { _cx: cx, _cy: cy }));
+    }
+    return out.map(({ _cx, _cy, ...rest }) => rest);
+  }
+
+  // 分块识别：整图切成 rows×cols，每块放大后单独识别，再合并
+  async function doOcrTiles(rows, cols) {
+    if (!img) { toast('先选一张图纸'); return; }
+    const im0 = imgElRef.current;
+    if (!im0) { toast('图片还没加载好，稍等再试'); return; }
+    setBusy(true); setItems([]); setOcred(null); setTransLines([]);
+    setStatus('准备分块…'); setPct(0);
+    try {
+      const full = await preprocess(img, { invert: invert === 'auto' ? null : invert === 'on', rotate, maxSide: 3400 });
+      const src = sourceCanvas(im0, rotate);
+      const W = src.width || src.naturalWidth;
+      const H = src.height || src.naturalHeight;
+      const overlap = 0.14;
+      const tw = W / cols, th = H / rows;
+      const tileW = Math.min(W, tw * (1 + 2 * overlap));
+      const tileH = Math.min(H, th * (1 + 2 * overlap));
+      const fFull = full.width / full.origW;   // 原图 → 全图预处理坐标
+      // 转正后尺寸与原图不同，需要换算回原图坐标
+      const toOrig = im0.naturalWidth / W;
+
+      const all = [];
+      const total = rows * cols;
+      let n = 0;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const rx = Math.max(0, Math.min(W - tileW, c * tw - tileW * overlap / 2));
+          const ry = Math.max(0, Math.min(H - tileH, r * th - tileH * overlap / 2));
+          const cw = Math.min(tileW, W - rx), ch = Math.min(tileH, H - ry);
+          const scale = Math.max(1, Math.min(4, 2200 / Math.max(cw, ch)));
+          const cv2 = document.createElement('canvas');
+          cv2.width = Math.round(cw * scale); cv2.height = Math.round(ch * scale);
+          const cx2 = cv2.getContext('2d');
+          cx2.fillStyle = '#fff'; cx2.fillRect(0, 0, cv2.width, cv2.height);
+          cx2.imageSmoothingQuality = 'high';
+          cx2.drawImage(src, rx, ry, cw, ch, 0, 0, cv2.width, cv2.height);
+
+          setStatus('识别第 ' + (n + 1) + '/' + total + ' 块…');
+          const res = await runOcr(cv2.toDataURL('image/png'), {
+            lang, psm: 6, binarize: hiAcc, maxSide: 2600, rotate: 0,
+            invert: null,
+            onProgress: (m, p) => { if (typeof p === 'number') setPct(Math.round(((n + (p || 0)) / total) * 100)); }
+          });
+          const k = cw / res.image.width;
+          const units = (res.lineBoxes && res.lineBoxes.length ? res.lineBoxes : res.words || []).map(w => ({
+            text: w.text, conf: w.conf,
+            box: {
+              x0: (rx + w.box.x0 * k) * toOrig * fFull,
+              y0: (ry + w.box.y0 * k) * toOrig * fFull,
+              x1: (rx + w.box.x1 * k) * toOrig * fFull,
+              y1: (ry + w.box.y1 * k) * toOrig * fFull
+            }
+          }));
+          for (const u of units) if (u.text && /[A-Za-z0-9\u4e00-\u9fff]/.test(u.text)) all.push(u);
+          n++;
+          setPct(Math.round((n / total) * 100));
+        }
+      }
+      const merged = dedupe(all);
+      setOcred({ lines: merged.map(m => m.text), words: merged, lineBoxes: merged, image: full, confidence: null });
+      setItems(annotate(merged));
+      setStatus('');
+      toast(merged.length ? '分块识别到 ' + merged.length + ' 条文字' : '没识别出文字，试着提高清晰度或改用取字区');
+      if (merged.length) setView('report');
+    } catch (e) {
+      setStatus('');
+      toast(e.message || '分块识别失败');
+    } finally {
+      setBusy(false); setPct(0);
+    }
+  }
+
+  // 区域识别：只把框里那块放大识别，精度远高于整页
+  async function ocrRegion(rect) {
+    const im = imgElRef.current;
+    const cv = canvasRef.current;
+    if (!im || !cv) return;
+    const sc = im.naturalWidth / cv.width;      // canvas → 原图
+    const rx = Math.max(0, rect.x0 * sc), ry = Math.max(0, rect.y0 * sc);
+    const rw = Math.min(im.naturalWidth - rx, (rect.x1 - rect.x0) * sc);
+    const rh = Math.min(im.naturalHeight - ry, (rect.y1 - rect.y0) * sc);
+    if (rw < 20 || rh < 20) { toast('区域太小'); return; }
+
+    setBusy(true); setStatus('正在放大识别该区域…'); setPct(0);
+    try {
+      // 把区域放大到 ~2400px 再识别
+      const target = 2400;
+      const scale = Math.max(1, Math.min(4, target / Math.max(rw, rh)));
+      const c = document.createElement('canvas');
+      c.width = Math.round(rw * scale); c.height = Math.round(rh * scale);
+      const x = c.getContext('2d');
+      x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+      x.imageSmoothingQuality = 'high';
+      x.drawImage(im, rx, ry, rw, rh, 0, 0, c.width, c.height);
+
+      const res = await runOcr(c.toDataURL('image/png'), {
+        lang, psm: 6, invert: invert === 'auto' ? null : invert === 'on', binarize: hiAcc,
+        maxSide: 3000,
+        onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
+      });
+
+      // 全图预处理尺寸（用于坐标系换算）
+      let full = ocred && ocred.image;
+      if (!full) {
+        const fp = await preprocess(img, { invert: invert === 'auto' ? null : invert === 'on', maxSide: 3400, rotate });
+        full = fp;
+        setOcred({ lines: [], words: [], lineBoxes: [], image: fp, confidence: null });
+      }
+      const k = rw / res.image.width;        // 区域识别图 → 原图
+      const f = full.width / full.origW;     // 原图 → 全图预处理坐标
+      const units = (res.lineBoxes && res.lineBoxes.length ? res.lineBoxes : res.words || []).map(w => ({
+        text: w.text,
+        conf: w.conf,
+        box: {
+          x0: (rx + w.box.x0 * k) * f, y0: (ry + w.box.y0 * k) * f,
+          x1: (rx + w.box.x1 * k) * f, y1: (ry + w.box.y1 * k) * f
+        }
+      }));
+      const ann = annotate(units);
+      setItems(prev => prev.concat(ann));
+      setShapes(prev => prev.concat([{ id: ++shapeId.current, type: 'box', x0: rect.x0, y0: rect.y0, x1: rect.x1, y1: rect.y1, color: '#0B6BCB' }]));
+      setStatus('');
+      toast(ann.length ? '该区域识别到 ' + ann.length + ' 条' : '这块没识别出文字，试着框得紧一点');
+      if (ann.length) setView('report');
+    } catch (e) {
+      setStatus('');
+      toast(e.message || '区域识别失败');
+    } finally {
+      setBusy(false); setPct(0);
+    }
+  }
 
   function pickFile() { if (fileRef.current) fileRef.current.click(); }
 
@@ -232,28 +372,31 @@ export default function Drawing({ toast }) {
     const fr = new FileReader();
     fr.onload = () => {
       setImg(fr.result); setOcred(null); setItems([]); setTransLines([]);
-      setShapes([]); setDraftBoth(null); setMmPerPx(null); setStatus('');
+      setShapes([]); setDraftBoth(null); setMmPerPx(null); setStatus(''); setView('img');
     };
     fr.onerror = () => toast('图片读取失败');
     fr.readAsDataURL(f);
     e.target.value = '';
   }
 
-  async function doOcr() {
+  async function doOcr(all) {
     if (!img) { toast('先选一张图纸'); return; }
     setBusy(true); setItems([]); setOcred(null); setTransLines([]); setStatus('准备中…'); setPct(0);
     try {
       const res = await runOcr(img, {
-        lang, psm,
+        lang, psm: all ? psm : 6,
         invert: invert === 'auto' ? null : invert === 'on',
-        onProgress: (msg, p) => { setStatus(msg); if (typeof p === 'number') setPct(Math.round(p * 100)); }
+        binarize: hiAcc,
+        rotate,
+        maxSide: 3400,
+        onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
       });
       setOcred(res);
       const units = (res.lineBoxes && res.lineBoxes.length) ? res.lineBoxes : (res.words || []);
-      const ann = annotate(units);
-      setItems(ann);
+      setItems(annotate(units));
       setStatus('');
-      toast(ann.length ? '解析出 ' + ann.length + ' 个文字块' : '没识别到文字');
+      toast(units.length ? '识别到 ' + units.length + ' 条文字' : '没识别到文字，改用「取字区」逐块识别');
+      if (units.length) setView('report');
     } catch (e) {
       setStatus('');
       toast(e.message || '识别失败');
@@ -262,13 +405,49 @@ export default function Drawing({ toast }) {
     }
   }
 
+  // 手工录入 → 生成结构化文字 → 走同一套知识库
+  function buildFromEntry() {
+    const lines = [];
+    const e = entry;
+    if (e.dwgNo.trim()) lines.push('DWG NO. ' + e.dwgNo.trim());
+    if (e.rev.trim()) lines.push('REV. ' + e.rev.trim());
+    for (const r of e.rows) {
+      if (!r.block.trim()) continue;
+      const b = r.block.trim().toUpperCase();
+      lines.push('Block ' + b);
+      const cs = (r.courses || '').split(/[,，\s]+/).filter(Boolean);
+      for (const c of cs) {
+        const name = /^[A-Za-z]\d/.test(c) ? c : b + c;
+        lines.push(name + ' 筒节');
+      }
+      const rs = (r.rings || '').split(/[,，\s]+/).filter(Boolean);
+      for (const n of rs) lines.push('VACUUM RING - ' + n + ' -');
+      if (r.len.trim()) lines.push(r.len.trim());
+      if (r.weight.trim()) lines.push(r.weight.trim() + 't');
+    }
+    const f = e.feats;
+    if (f.fixed) lines.push('FIXED SUPPORT RING');
+    if (f.sliding) lines.push('SLIDING SUPPORT RING');
+    if (f.head) lines.push('HEAD 封头');
+    if (f.cg) lines.push('重心');
+    if (f.hydro) lines.push('HYDRO TEST 水压试验');
+    if (f.vacuum) lines.push('VACUUM RING 真空检漏');
+    if (!lines.length) { toast('先填几项再生成'); return; }
+    const units = lines.map(t => ({ text: t, conf: 96, box: null }));
+    setItems(annotate(units));
+    setOcred({ lines: lines, words: units, lineBoxes: units, image: null, confidence: null });
+    setTransLines(lines.map(src => ({ src, dst: '', terms: findTerms(src), state: 'entry' })));
+    setView('report');
+    toast('已按录入内容生成报告');
+  }
+
   const summary = summarize(items);
   const report = analyze(items);
 
   async function copyReport() {
     const txt = buildReportText(report, { byCat: summary.byCat });
     const ok = await copyText(txt);
-    toast(ok ? '完整报告已复制（含图上文字 + 重点）' : '复制失败');
+    toast(ok ? '完整报告已复制' : '复制失败');
   }
 
   async function exportImage() {
@@ -285,19 +464,17 @@ export default function Drawing({ toast }) {
     a.href = url; a.download = '图纸标注.png'; a.rel = 'noopener';
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 4000);
-    toast('已导出；没反应就长按图片保存');
+    toast('已导出图片');
   }
 
   function calibrate() {
     const m = shapes.filter(s => s.type === 'measure').slice(-1)[0];
     if (!m) { toast('先量一段已知长度的距离'); return; }
-    const dx = m.x1 - m.x0, dy = m.y1 - m.y0;
-    const px = Math.sqrt(dx * dx + dy * dy);
-    const v = prompt('这一段的实际长度是多少毫米？');
-    const mm = parseFloat(v);
+    const px = Math.hypot(m.x1 - m.x0, m.y1 - m.y0);
+    const mm = parseFloat(prompt('这一段的实际长度是多少毫米？'));
     if (!mm || mm <= 0) return;
     setMmPerPx(mm / px);
-    toast('已标定：之后测距直接显示毫米');
+    toast('已标定，之后测距直接显示毫米');
   }
 
   async function copyTSVAll() {
@@ -315,57 +492,10 @@ export default function Drawing({ toast }) {
         onProgress: (p, i, total) => { setPct(Math.round((i / Math.max(1, total)) * 100)); setStatus('翻译中 ' + (i + 1) + '/' + total); }
       });
       setTransLines(res.map(r => ({ src: r.src, dst: r.dst, state: r.state, terms: findTerms(r.src) })));
-      toast(res.some(r => r.state === 'quota') ? '在线额度用完，可先用术语对照' : '翻译完成');
+      toast('翻译完成');
     } catch (e) {
       toast(e.message || '翻译失败');
     } finally { setBusy(false); setStatus(''); }
-  }
-
-  async function copyAllTrans() {
-    const txt = transLines.map(l => l.dst ? l.src + '\n→ ' + l.dst : l.src).join('\n');
-    const ok = await copyText(txt);
-    toast(ok ? '已复制' : '复制失败');
-  }
-
-  function applyText(raw, source) {
-    const lines = cleanOcrText(raw).split('\n').map(t => t.trim()).filter(t => t.length > 1);
-    if (!lines.length) { toast('没有可解析的内容'); return 0; }
-    const units = lines.map(t => ({ text: t, conf: 90, box: null }));
-    setItems(annotate(units));
-    setOcred({ lines: lines, words: units, lineBoxes: units, image: null, confidence: null });
-    setTransLines(lines.map(src => ({ src, dst: '', terms: findTerms(src), state: 'paste' })));
-    setView('report');
-    toast((source || '') + '解析出 ' + lines.length + ' 行');
-    return lines.length;
-  }
-
-  function parsePaste() { applyText(paste, ''); }
-
-  // 追加：实况文本一次选不全时，分几次选、逐次追加
-  async function appendFromClipboard() {
-    try {
-      if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('no api');
-      const t = await navigator.clipboard.readText();
-      if (!t || t.trim().length < 3) { toast('剪贴板里没有文字'); return; }
-      const next = (paste ? paste + '\n' : '') + t;
-      setPaste(next);
-      applyText(next, '已追加，');
-    } catch (e) {
-      toast('读不到剪贴板，请手动长按粘贴');
-    }
-  }
-
-  // 从剪贴板读取（配合 iOS 实况文本：长按图片→全选→拷贝→点这里）
-  async function pasteFromClipboard() {
-    try {
-      if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('no api');
-      const t = await navigator.clipboard.readText();
-      if (!t || t.trim().length < 3) { toast('剪贴板里没有文字，先长按图片选字拷贝'); return; }
-      setPaste(t);
-      applyText(t, '已粘贴，');
-    } catch (e) {
-      toast('读不到剪贴板：请长按图片 → 全选 → 拷贝，再点「粘贴并解析」');
-    }
   }
 
   const cats = CAT_ORDER.filter(k => summary.byCat[k] && summary.byCat[k].length > 0);
@@ -374,42 +504,20 @@ export default function Drawing({ toast }) {
     <div>
       <div style={{ marginTop: 4 }}>
         <div className="h1" style={{ fontSize: 22 }}>图纸</div>
-        <div className="sub" style={{ marginBottom: 0 }}>粘贴或导入文字 → 自动解析出结构和重点</div>
+        <div className="sub" style={{ marginBottom: 0 }}>拍照 → 识别 → 知识库解析</div>
       </div>
 
-      <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={onFile} />
-
-      <div className="card" style={{ marginTop: 12, borderColor: 'var(--accent)' }}>
-        <div className="row between" style={{ marginBottom: 6 }}>
-          <strong style={{ fontSize: 15 }}>① 粘贴图纸文字</strong>
-          <span className="tag ok">推荐 · 最准</span>
-        </div>
-        <div className="hint" style={{ marginBottom: 10 }}>
-          相册里长按图纸 → 全选拷贝 → 粘到这里；或用「快捷指令」自动提取系统 OCR 文字。纸质图纸走这条路才准。
-        </div>
-        <textarea className="textarea" rows={4} value={paste}
-          placeholder={'把图纸上的文字粘进来，例如：\nVACUUM RING - 2 -\nFIXED SUPPORT RING\n13890\nB1 筒节\n壳体 44.3t'}
-          onChange={e => setPaste(e.target.value)} />
-        <div className="row wrap" style={{ marginTop: 10 }}>
-          <button className="btn sm primary" onClick={pasteFromClipboard}>📋 粘贴并解析</button>
-          <button className="btn sm ghost" onClick={appendFromClipboard}>＋追加粘贴</button>
-          <button className="btn sm plain" onClick={parsePaste}>重解析</button>
-          <button className="btn sm plain" onClick={() => setPaste('')}>清空</button>
-        </div>
-      </div>
+      <input ref={fileRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={onFile} />
 
       <div className="card" style={{ marginTop: 12 }}>
-        <div className="row between" style={{ marginBottom: 8 }}>
-          <strong style={{ fontSize: 15 }}>② 或者拍照识别</strong>
-          <span className="tag warn">仅适合截图/扫描件</span>
-        </div>
         {!img
-          ? <button className="btn primary block" onClick={pickFile}>📷 拍照 / 从相册选图纸</button>
+          ? <button className="btn primary block" onClick={pickFile}>📷 拍照 / 选图纸</button>
           : <div className="row wrap">
               <button className="btn sm" onClick={pickFile}>换一张</button>
               <button className="btn sm plain" onClick={() => { setImg(null); setOcred(null); setItems([]); setShapes([]); setTransLines([]); }}>移除</button>
-              {ocred && <span className="small muted">{ocred.image.origW}×{ocred.image.origH}</span>}
+              {ocred && ocred.image && <span className="small muted">{ocred.image.origW}×{ocred.image.origH}</span>}
             </div>}
+
         <div className="grid2" style={{ marginTop: 12 }}>
           <div>
             <span className="label">图纸语言</span>
@@ -422,18 +530,151 @@ export default function Drawing({ toast }) {
             <span className="label">文字排布</span>
             <select className="select" value={psm} onChange={e => setPsm(Number(e.target.value))}>
               <option value={11}>分散标注</option>
+              <option value={6}>成块文字</option>
               <option value={3}>成段文字</option>
-              <option value={6}>整块文字</option>
             </select>
           </div>
         </div>
-        <button className="btn primary block" style={{ marginTop: 12 }} onClick={doOcr} disabled={busy || !img}>
-          {busy ? <><span className="spin" /> {status || '处理中'}</> : (items.length ? '重新解析文字' : '解析文字')}
-        </button>
+
+        <div className="row between" style={{ marginTop: 12 }}>
+          <span className="label" style={{ margin: 0 }}>倾斜校正 {rotate}°</span>
+          <div className="row">
+            <button className="btn sm plain" onClick={() => setRotate(Math.max(-8, rotate - 0.5))}>−</button>
+            <button className="btn sm plain" onClick={() => setRotate(0)}>0</button>
+            <button className="btn sm plain" onClick={() => setRotate(Math.min(8, rotate + 0.5))}>＋</button>
+          </div>
+        </div>
+
+        <label className="row between" style={{ marginTop: 10, alignItems: 'center' }}>
+          <span className="small">高精度模式（锐化+二值化，慢一些）</span>
+          <input type="checkbox" checked={hiAcc} style={{ width: 22, height: 22 }} onChange={e => setHiAcc(e.target.checked)} />
+        </label>
+
+        <div className="row wrap" style={{ marginTop: 12 }}>
+          <button className="btn primary grow" onClick={() => doOcrTiles(3, 3)} disabled={busy || !img}>
+            {busy ? <><span className="spin" /> {status || '处理中'}</> : '分块识别（推荐）'}
+          </button>
+        </div>
+        <div className="row wrap" style={{ marginTop: 8 }}>
+          <button className="btn sm ghost" onClick={() => doOcrTiles(2, 2)} disabled={busy || !img}>2×2 快</button>
+          <button className="btn sm ghost" onClick={() => doOcrTiles(4, 4)} disabled={busy || !img}>4×4 更细</button>
+          <button className="btn sm plain" onClick={() => doOcr(true)} disabled={busy || !img}>整页（字大时用）</button>
+        </div>
         {busy && pct > 0 && <div className="progress" style={{ marginTop: 10 }}><i style={{ width: pct + '%' }} /></div>}
         <div className="hint" style={{ marginTop: 10 }}>
-          首次使用要下载识别引擎（约 5MB）与语言模型，建议 Wi-Fi。图片只在手机本地处理，不上传。
+          <b>整页识别只适合字大的图</b>。纸质图纸请切到「标注」→ 选「取字区」→ 框住标题栏/重量表/某一段，逐块识别，精度高很多。
         </div>
+      </div>
+
+      <div className="card" style={{ marginTop: 12 }}>
+        <div className="row between" onClick={() => setShowEntry(!showEntry)}>
+          <div>
+            <strong style={{ fontSize: 15 }}>✍️ 手工录入关键项</strong>
+            <div className="small muted" style={{ marginTop: 2 }}>最准、图不出手机；填几项就能出完整报告</div>
+          </div>
+          <span className="btn sm plain" style={{ minWidth: 44 }}>{showEntry ? '收起' : '展开'}</span>
+        </div>
+
+        {showEntry && (
+          <div style={{ marginTop: 12 }}>
+            <div className="grid2">
+              <div>
+                <span className="label">图号</span>
+                <input className="input" value={entry.dwgNo} placeholder="TP9000P0003"
+                  onChange={e => setEntry(Object.assign({}, entry, { dwgNo: e.target.value }))} />
+              </div>
+              <div>
+                <span className="label">版次</span>
+                <input className="input" value={entry.rev} placeholder="A"
+                  onChange={e => setEntry(Object.assign({}, entry, { rev: e.target.value }))} />
+              </div>
+            </div>
+
+            <div className="divider" />
+            <div className="small muted" style={{ marginBottom: 6 }}>分段（每段一行）</div>
+            {entry.rows.map((r, i) => (
+              <div key={i} style={{ border: '1px solid var(--line)', borderRadius: 10, padding: 10, marginBottom: 8 }}>
+                <div className="row between" style={{ marginBottom: 8 }}>
+                  <span className="small" style={{ fontWeight: 600 }}>第 {i + 1} 段</span>
+                  {entry.rows.length > 1 && (
+                    <button className="btn sm plain" onClick={() => {
+                      const rows = entry.rows.filter((_, j) => j !== i);
+                      setEntry(Object.assign({}, entry, { rows }));
+                    }}>删除</button>
+                  )}
+                </div>
+                <div className="grid2">
+                  <div>
+                    <span className="label">段号</span>
+                    <input className="input" value={r.block} placeholder="A"
+                      onChange={e => {
+                        const rows = entry.rows.slice();
+                        rows[i] = Object.assign({}, rows[i], { block: e.target.value });
+                        setEntry(Object.assign({}, entry, { rows }));
+                      }} />
+                  </div>
+                  <div>
+                    <span className="label">段长 mm</span>
+                    <input className="input" inputMode="numeric" value={r.len} placeholder="13890"
+                      onChange={e => {
+                        const rows = entry.rows.slice();
+                        rows[i] = Object.assign({}, rows[i], { len: e.target.value });
+                        setEntry(Object.assign({}, entry, { rows }));
+                      }} />
+                  </div>
+                </div>
+                <div style={{ marginTop: 8 }}>
+                  <span className="label">筒节（逗号分隔，如 A1,A2,A3）</span>
+                  <input className="input" value={r.courses} placeholder="A1,A2,A3"
+                    onChange={e => {
+                      const rows = entry.rows.slice();
+                      rows[i] = Object.assign({}, rows[i], { courses: e.target.value });
+                      setEntry(Object.assign({}, entry, { rows }));
+                    }} />
+                </div>
+                <div className="grid2" style={{ marginTop: 8 }}>
+                  <div>
+                    <span className="label">真空环号</span>
+                    <input className="input" value={r.rings} placeholder="1 或 2,3,4,5"
+                      onChange={e => {
+                        const rows = entry.rows.slice();
+                        rows[i] = Object.assign({}, rows[i], { rings: e.target.value });
+                        setEntry(Object.assign({}, entry, { rows }));
+                      }} />
+                  </div>
+                  <div>
+                    <span className="label">重量 t</span>
+                    <input className="input" inputMode="decimal" value={r.weight} placeholder="117.4"
+                      onChange={e => {
+                        const rows = entry.rows.slice();
+                        rows[i] = Object.assign({}, rows[i], { weight: e.target.value });
+                        setEntry(Object.assign({}, entry, { rows }));
+                      }} />
+                  </div>
+                </div>
+              </div>
+            ))}
+            <button className="btn sm ghost block" onClick={() => setEntry(Object.assign({}, entry, {
+              rows: entry.rows.concat([{ block: '', len: '', courses: '', rings: '', weight: '' }])
+            }))}>＋ 加一段</button>
+
+            <div className="divider" />
+            <div className="small muted" style={{ marginBottom: 6 }}>图上还有哪些结构（勾选）</div>
+            <div className="chips wrap">
+              {[['fixed', '固定支撑环'], ['sliding', '滑动支撑环'], ['head', '封头'], ['cg', '重心'], ['hydro', '水压试验'], ['vacuum', '真空检漏']].map(([k, label]) => (
+                <button key={k} className={'chip' + (entry.feats[k] ? ' on' : '')}
+                  onClick={() => setEntry(Object.assign({}, entry, { feats: Object.assign({}, entry.feats, { [k]: !entry.feats[k] }) }))}>
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <button className="btn primary block" style={{ marginTop: 12 }} onClick={buildFromEntry}>生成解析报告</button>
+            <div className="hint" style={{ marginTop: 8 }}>
+              填得越全，报告越准。留空的项会显示"未识别"，不影响其它结论。
+            </div>
+          </div>
+        )}
       </div>
 
       {(img || items.length > 0) && (
@@ -447,10 +688,6 @@ export default function Drawing({ toast }) {
 
           {view === 'img' && img && (
             <div className="card">
-              <div className="hint" style={{ marginBottom: 10 }}>
-                文字太小认不出来时，<b>先放大</b>再长按。一次选不全就分几次：选一块 → 拷贝 →「＋追加粘贴」，直到选完。<br />
-                更准的做法：用「备忘录 → 扫描文稿」拍，它会自动纠偏增强，再长按选字。
-              </div>
               <div className="row wrap" style={{ marginBottom: 10 }}>
                 {[1, 1.5, 2, 3].map(z => (
                   <button key={z} className={'chip' + (zoom === z ? ' on' : '')} onClick={() => setZoom(z)}>{z}×</button>
@@ -466,19 +703,14 @@ export default function Drawing({ toast }) {
             <div className="card">
               <div className="chips" style={{ marginBottom: 8 }}>
                 {TOOLS.map(t => (
-                  <button key={t.id} className={'chip' + (tool === t.id ? ' on' : '')}
-                    onClick={() => setTool(t.id)}>{t.label}</button>
+                  <button key={t.id} className={'chip' + (tool === t.id ? ' on' : '')} onClick={() => setTool(t.id)}>{t.label}</button>
                 ))}
               </div>
-              <canvas
-                ref={canvasRef}
-                className="draw-canvas"
-                onPointerDown={onDown}
-                onPointerMove={onMove}
-                onPointerUp={onUp}
+              {tool === 'region' && <div className="hint" style={{ marginBottom: 8 }}>在图上框住要识别的区域（如标题栏、重量表），松手即开始识别。</div>}
+              <canvas ref={canvasRef} className="draw-canvas"
+                onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}
                 onPointerCancel={() => setDraftBoth(null)}
-                style={{ width: '100%', borderRadius: 8, background: '#fff', display: 'block', touchAction: tool === 'view' ? 'auto' : 'none' }}
-              />
+                style={{ width: '100%', borderRadius: 8, background: '#fff', display: 'block', touchAction: tool === 'view' ? 'auto' : 'none' }} />
               <div className="row wrap" style={{ marginTop: 10 }}>
                 <button className="btn sm plain" onClick={() => setShapes(s => s.slice(0, -1))} disabled={!shapes.length}>撤销</button>
                 <button className="btn sm plain" onClick={() => setShapes([])} disabled={!shapes.length}>清空标注</button>
@@ -488,9 +720,6 @@ export default function Drawing({ toast }) {
                 <button className="btn sm ghost" onClick={calibrate}>标定比例</button>
                 {mmPerPx && <span className="tag ok">1px = {mmPerPx.toFixed(3)}mm</span>}
               </div>
-              <div className="hint" style={{ marginTop: 8 }}>
-                「测距」量两点的像素距离，标定比例后直接显示毫米。切到「查看」才能拖动畫面。
-              </div>
             </div>
           )}
 
@@ -498,27 +727,15 @@ export default function Drawing({ toast }) {
             <>
               <div className="row wrap" style={{ marginBottom: 10 }}>
                 <button className="btn sm primary" onClick={copyReport}>复制完整报告</button>
-                <button className="btn sm ghost" onClick={() => setView('mark')}>看标注图</button>
+                <button className="btn sm ghost" onClick={() => setView('mark')}>去框选下一块</button>
               </div>
 
               {report.stats.unusable && (
                 <div className="card" style={{ borderColor: 'var(--danger)' }}>
-                  <div style={{ fontWeight: 700, color: 'var(--danger)', marginBottom: 6 }}>
-                    ⚠ 这张图识别不可信，报告仅供参考
-                  </div>
+                  <div style={{ fontWeight: 700, color: 'var(--danger)', marginBottom: 6 }}>⚠ 识别到的可用文字太少</div>
                   <div className="small" style={{ lineHeight: 1.75 }}>
-                    共识别 {report.stats.units} 个文字块，其中只有 <b>{report.stats.trusted}</b> 个达到可用置信度，
-                    另有 {report.stats.rejected} 个因太模糊被丢弃。
-                    <br />
-                    原因通常是：整张图纸拍进一张照片，字太小（每个字不到 10 像素），放大也无法恢复细节。
-                  </div>
-                  <div className="divider" />
-                  <div className="small muted" style={{ marginBottom: 6 }}>怎么拍才能读出来</div>
-                  <div className="small" style={{ lineHeight: 1.8 }}>
-                    1) 靠近拍，一次只拍一块——标题栏、某个总段、某张重量表，让它占满画面<br />
-                    2) 拍正、别歪，光线均匀、别反光<br />
-                    3) 同一屏尽量少放字，字高 ≥ 30 像素时识别才稳<br />
-                    4) 有 PDF/CAD 原文件的，直接把文字复制粘贴进来（下面的粘贴框），那样最准
+                    共 {report.stats.units} 条，其中 {report.stats.trusted} 条可信。
+                    纸质图纸请用「取字区」逐块框选识别；拍照时靠近、拍正、避免反光。
                   </div>
                 </div>
               )}
@@ -527,24 +744,21 @@ export default function Drawing({ toast }) {
                 <div className="section-title" style={{ margin: '0 0 8px' }}>图纸信息</div>
                 <div className="small">图号：{report.dwgNo || '未识别'}　版次：{report.rev || '未识别'}</div>
                 <div className="row wrap" style={{ marginTop: 8 }}>
-                  <span className="tag">文字块 {report.stats.units}</span>
+                  <span className="tag">文字 {report.stats.units}</span>
                   <span className={'tag ' + (report.stats.trusted < 8 ? 'bad' : 'ok')}>可信 {report.stats.trusted}</span>
                   <span className="tag ok">校验通过 {report.stats.ok}</span>
                   {report.stats.warn > 0 && <span className="tag warn">待核 {report.stats.warn}</span>}
-                  {report.stats.low > 0 && <span className="tag warn">存疑 {report.stats.low}</span>}
                 </div>
               </div>
 
               <div className="card">
-                <div className="section-title" style={{ margin: '0 0 8px' }}>这张图是什么</div>
+                <div className="section-title" style={{ margin: '0 0 8px' }}>这张图怎么读</div>
                 <div style={{ fontWeight: 600, marginBottom: 6 }}>{report.guide.label}</div>
                 <div className="small" style={{ lineHeight: 1.75 }}>{report.guide.what}</div>
                 <div className="divider" />
                 <div className="small muted" style={{ marginBottom: 6 }}>读图顺序</div>
                 {report.guide.steps.map((st, i) => (
-                  <div className="small" key={i} style={{ lineHeight: 1.75, paddingLeft: 14, textIndent: -14 }}>
-                    {i + 1}) {st}
-                  </div>
+                  <div className="small" key={i} style={{ lineHeight: 1.75, paddingLeft: 14, textIndent: -14 }}>{i + 1}) {st}</div>
                 ))}
                 {report.guide.qc && report.guide.qc.length > 0 && (
                   <>
@@ -557,50 +771,46 @@ export default function Drawing({ toast }) {
                 )}
               </div>
 
-              <div className="card">
-                <div className="section-title" style={{ margin: '0 0 8px' }}>结构清单</div>
-                {report.blocks.length === 0 && <div className="small muted">未识别到分段结构（可能需要重拍或提高清晰度）</div>}
-                {report.blocks.map(b => (
-                  <div key={b.block} style={{ padding: '8px 0', borderBottom: '0.5px solid var(--line)' }}>
-                    <div style={{ fontWeight: 600 }}>{b.block} 段
-                      {b.weightSum != null && <span className="tag ok" style={{ marginLeft: 8 }}>{b.weightSum}t</span>}
+              {report.blocks.length > 0 && (
+                <div className="card">
+                  <div className="section-title" style={{ margin: '0 0 8px' }}>结构清单</div>
+                  {report.blocks.map(b => (
+                    <div key={b.block} style={{ padding: '8px 0', borderBottom: '0.5px solid var(--line)' }}>
+                      <div style={{ fontWeight: 600 }}>{b.block} 段
+                        {b.weightSum != null && <span className="tag ok" style={{ marginLeft: 8 }}>{b.weightSum}t</span>}
+                      </div>
+                      <div className="small" style={{ color: 'var(--muted)', marginTop: 3 }}>
+                        {b.courses.length ? '筒节 ' + b.courses.join(' / ') : '筒节未识别'}
+                        {b.rings.length ? '　·　真空环 VR-' + b.rings.join('、VR-') : ''}
+                      </div>
                     </div>
-                    <div className="small" style={{ color: 'var(--muted)', marginTop: 3 }}>
-                      {b.courses.length ? '筒节 ' + b.courses.join(' / ') : '筒节未识别'}
-                      {b.rings.length ? '　·　真空环 VR-' + b.rings.join('、VR-') : ''}
+                  ))}
+                  {report.rings.length > 0 && (
+                    <div className="small" style={{ marginTop: 8, color: 'var(--muted)' }}>
+                      {report.rings.map(r => 'VR-' + r.ring + (r.course ? '→' + r.course : '→?')).join('　')}
                     </div>
-                  </div>
-                ))}
-                {report.rings.length > 0 && (
-                  <div className="small" style={{ marginTop: 8, color: 'var(--muted)' }}>
-                    {report.rings.map(r => 'VR-' + r.ring + (r.course ? '→' + r.course : '→?')).join('　')}
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
 
-              <div className="card">
-                <div className="section-title" style={{ margin: '0 0 8px' }}>技术参数（由图上数字推算）</div>
-                {report.derived.perBlock.map(b => (
-                  <div key={b.block} style={{ padding: '7px 0', borderBottom: '0.5px solid var(--line)' }}>
-                    <div className="row between">
-                      <strong style={{ fontSize: 14 }}>{b.block} 段</strong>
-                      <span className="small muted">
-                        {b.length ? b.length + 'mm' : ''}{b.courses ? '　' + b.courses + '节' : ''}{b.rings ? '　' + b.rings + '环' : ''}{b.weight ? '　' + b.weight + 't' : ''}
-                      </span>
+              {report.derived && report.derived.perBlock.length > 0 && (
+                <div className="card">
+                  <div className="section-title" style={{ margin: '0 0 8px' }}>技术参数（推算）</div>
+                  {report.derived.perBlock.map(b => (
+                    <div key={b.block} style={{ padding: '7px 0', borderBottom: '0.5px solid var(--line)' }}>
+                      <div className="row between">
+                        <strong style={{ fontSize: 14 }}>{b.block} 段</strong>
+                        <span className="small muted">
+                          {b.length ? b.length + 'mm' : ''}{b.courses ? '　' + b.courses + '节' : ''}{b.rings ? '　' + b.rings + '环' : ''}{b.weight ? '　' + b.weight + 't' : ''}
+                        </span>
+                      </div>
+                      {b.unitWeight != null && <div className="small" style={{ color: 'var(--muted)', marginTop: 2 }}>单位长度重量 {b.unitWeight} t/m</div>}
                     </div>
-                    {b.unitWeight != null && (
-                      <div className="small" style={{ color: 'var(--muted)', marginTop: 2 }}>单位长度重量 {b.unitWeight} t/m</div>
-                    )}
-                  </div>
-                ))}
-                {report.derived.totalWeight > 0 && (
-                  <div className="small" style={{ marginTop: 8, color: 'var(--muted)' }}>
-                    合计 {report.derived.totalWeight}t{report.derived.totalLength ? '　总长 ' + report.derived.totalLength + 'mm' : ''}
-                  </div>
-                )}
-              </div>
+                  ))}
+                </div>
+              )}
 
-              {report.derived.findings && report.derived.findings.length > 0 && (
+              {report.derived && report.derived.findings.length > 0 && (
                 <div className="card">
                   <div className="section-title" style={{ margin: '0 0 8px' }}>由数值推导的判断</div>
                   {report.derived.findings.map((f, i) => (
@@ -618,10 +828,9 @@ export default function Drawing({ toast }) {
                 {report.checks.map((c, i) => (
                   <div key={i} style={{ padding: '8px 0', borderBottom: i < report.checks.length - 1 ? '0.5px solid var(--line)' : 'none' }}>
                     <div className="row" style={{ alignItems: 'flex-start' }}>
-                      <span style={{
-                        flex: 'none', width: 18, textAlign: 'center', fontWeight: 700,
-                        color: c.level === 'ok' ? 'var(--ok)' : c.level === 'warn' ? 'var(--danger)' : 'var(--muted)'
-                      }}>{c.level === 'ok' ? '✓' : c.level === 'warn' ? '!' : '·'}</span>
+                      <span style={{ flex: 'none', width: 18, textAlign: 'center', fontWeight: 700, color: c.level === 'ok' ? 'var(--ok)' : c.level === 'warn' ? 'var(--danger)' : 'var(--muted)' }}>
+                        {c.level === 'ok' ? '✓' : c.level === 'warn' ? '!' : '·'}
+                      </span>
                       <div className="grow">
                         <div style={{ fontWeight: 600, fontSize: 14 }}>{c.title}</div>
                         <div className="small" style={{ color: 'var(--muted)', marginTop: 2, lineHeight: 1.65 }}>{c.detail}</div>
@@ -642,9 +851,7 @@ export default function Drawing({ toast }) {
                       <div className="card" key={h.rule.id}>
                         <div style={{ fontWeight: 700, fontSize: 15.5, marginBottom: 4 }}>{h.rule.title}</div>
                         <div className="small muted" style={{ marginBottom: 10 }}>依据：{h.evidence.join('、')}</div>
-                        {h.rule.what && (
-                          <div className="small" style={{ lineHeight: 1.8, marginBottom: 10 }}>{h.rule.what}</div>
-                        )}
+                        {h.rule.what && <div className="small" style={{ lineHeight: 1.8, marginBottom: 10 }}>{h.rule.what}</div>}
                         {[['controls', '制作 / 装配控制点', 'var(--text)'], ['inspections', '检验项目与方法', 'var(--ok)'], ['defects', '常见问题', 'var(--danger)'], ['standards', '标准 / 文件方向', 'var(--muted)']].map(([key, label, color]) => (
                           h.rule[key] && h.rule[key].length > 0 && (
                             <div key={key} style={{ marginBottom: 10 }}>
@@ -656,7 +863,7 @@ export default function Drawing({ toast }) {
                           )
                         ))}
                         {h.rule.ask && h.rule.ask.length > 0 && (
-                          <div style={{ marginTop: 4 }}>
+                          <div>
                             <div className="small" style={{ fontWeight: 600, color: 'var(--muted)', marginBottom: 4 }}>该问的问题</div>
                             {h.rule.ask.map((q, i) => (
                               <div key={i} className="small" style={{ color: 'var(--accent)', lineHeight: 1.75 }}>？ {q}</div>
@@ -670,7 +877,10 @@ export default function Drawing({ toast }) {
               })}
 
               <div className="section-title">图上写了什么</div>
-              {cats.length === 0 && <div className="hint">还没解析出文字。</div>}
+              <div className="row wrap" style={{ marginBottom: 10 }}>
+                <button className="btn sm ghost" onClick={copyTSVAll}>复制全部（Excel）</button>
+              </div>
+              {cats.length === 0 && <div className="hint">还没识别出文字。</div>}
               {cats.map(k => (
                 <div className="card" key={k}>
                   <div className="row" style={{ marginBottom: 8 }}>
@@ -691,7 +901,7 @@ export default function Drawing({ toast }) {
               ))}
 
               <div className="hint" style={{ marginTop: 4 }}>
-                结构归属是按文字位置推断的；校验项是自动比对结果，需你结合原图确认。重点清单来自规则库，判据以规格书和 ITP 为准。
+                结论来自规则知识库 + 数值核算，需你结合原图与规格书确认。
               </div>
             </>
           )}
@@ -700,11 +910,9 @@ export default function Drawing({ toast }) {
             <div className="card">
               <div className="row wrap" style={{ marginBottom: 10 }}>
                 <button className="btn sm primary" onClick={translateAll} disabled={busy || !items.length}>{busy ? '翻译中…' : '逐行翻译'}</button>
-                <button className="btn sm ghost" onClick={copyAllTrans} disabled={!transLines.length}>复制全部</button>
               </div>
-              {busy && pct > 0 && <div className="progress" style={{ marginTop: 4, marginBottom: 8 }}><i style={{ width: pct + '%' }} /></div>}
-              {!items.length && <div className="hint">先解析文字，再逐行翻译。</div>}
-              {(transLines.length ? transLines : (ocred ? ocred.lines.map(s => ({ src: s, dst: '', terms: findTerms(s) })) : [])).map((l, i) => (
+              {!items.length && <div className="hint">先识别文字再翻译。</div>}
+              {(transLines.length ? transLines : (ocred ? (ocred.lines || []).map(s => ({ src: s, dst: '', terms: findTerms(s) })) : [])).map((l, i) => (
                 <div className="ocr-line" key={i}>
                   <div className="src">{l.src}
                     {l.terms && l.terms.length > 0 && (
@@ -718,7 +926,6 @@ export default function Drawing({ toast }) {
           )}
         </>
       )}
-
     </div>
   );
 }
