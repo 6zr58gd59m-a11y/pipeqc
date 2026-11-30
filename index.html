@@ -3010,8 +3010,8 @@ const MARK_COLOR = '#E11D48';
         , React.createElement('div', { className: "sub", style: { marginBottom: 0 },}, "拍照 → 识别 → 知识库解析"    )
       )
 
-      , React.createElement('input', { ref: fileRef, type: "file", accept: "image/*", capture: "environment", style: { display: 'none' }, onChange: onFile,} )
-      , React.createElement('input', { ref: shotInputRef, type: "file", accept: "image/*", capture: "environment", style: { display: 'none' }, onChange: onShotFile,} )
+      , React.createElement('input', { ref: fileRef, type: "file", accept: "image/*", style: { display: 'none' }, onChange: onFile,} )
+      , React.createElement('input', { ref: shotInputRef, type: "file", accept: "image/*", style: { display: 'none' }, onChange: onShotFile,} )
 
       , React.createElement('div', { className: "card", style: { marginTop: 12 },}
         , !img
@@ -3085,7 +3085,7 @@ const MARK_COLOR = '#E11D48';
 
         , React.createElement('div', { className: "row wrap" , style: { marginTop: 12 },}
           , React.createElement('button', { className: "btn primary grow"  , onClick: pickShot, disabled: busy,}
-            , busy ? React.createElement(React.Fragment, null, React.createElement('span', { className: "spin",} ), " " , status || '识别中') : (shots.length ? '＋ 再拍一块' : '📷 拍第一块')
+            , busy ? React.createElement(React.Fragment, null, React.createElement('span', { className: "spin",} ), " " , status || '识别中') : (shots.length ? '＋ 再拍/导入一块' : '📷 拍一块 / 从相册导入')
           )
         )
         , busy && pct > 0 && React.createElement('div', { className: "progress", style: { marginTop: 10 },}, React.createElement('i', { style: { width: pct + '%' },} ))

@@ -572,8 +572,8 @@ export default function Drawing({ toast }) {
         <div className="sub" style={{ marginBottom: 0 }}>拍照 → 识别 → 知识库解析</div>
       </div>
 
-      <input ref={fileRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={onFile} />
-      <input ref={shotInputRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={onShotFile} />
+      <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={onFile} />
+      <input ref={shotInputRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={onShotFile} />
 
       <div className="card" style={{ marginTop: 12 }}>
         {!img
@@ -647,7 +647,7 @@ export default function Drawing({ toast }) {
 
         <div className="row wrap" style={{ marginTop: 12 }}>
           <button className="btn primary grow" onClick={pickShot} disabled={busy}>
-            {busy ? <><span className="spin" /> {status || '识别中'}</> : (shots.length ? '＋ 再拍一块' : '📷 拍第一块')}
+            {busy ? <><span className="spin" /> {status || '识别中'}</> : (shots.length ? '＋ 再拍/导入一块' : '📷 拍一块 / 从相册导入')}
           </button>
         </div>
         {busy && pct > 0 && <div className="progress" style={{ marginTop: 10 }}><i style={{ width: pct + '%' }} /></div>}
