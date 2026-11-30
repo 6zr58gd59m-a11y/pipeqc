@@ -50,8 +50,6 @@ async function ensureLib(onProgress) {
   return loadPromise;
 }
 
-export function ocrAvailable() { return true; }
-
 function loadImage(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -390,12 +388,4 @@ export async function runOcr(dataUrl, opts = {}) {
     confidence: typeof data.confidence === 'number' ? Math.round(data.confidence) : null,
     image: prepared
   };
-}
-
-export async function terminateOcr() {
-  if (worker) {
-    try { await worker.terminate(); } catch (e) {}
-    worker = null;
-    workerLang = null;
-  }
 }

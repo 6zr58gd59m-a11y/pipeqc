@@ -6,7 +6,6 @@ import { findTerms } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
 import { LEVELS } from '../data/knowledge.js';
 import { copyText } from '../lib/store.js';
-import { getSettings } from '../lib/translate.js';
 import { readPdf } from '../lib/pdfin.js';
 
 const VIEWS = [
@@ -37,16 +36,15 @@ export default function Drawing({ toast }) {
   const [pct, setPct] = useState(0);
   const [lang, setLang] = useState('eng');
   const [psm, setPsm] = useState(11);
-  const [invert, setInvert] = useState('auto');
   const [rotate, setRotate] = useState(0);
   const [hiAcc, setHiAcc] = useState(true);
   const [zoom, setZoom] = useState(1);
-  const [catOn, setCatOn] = useState(() => {
+  // 默认只显示有意义的类别（备注/材料表行不画框，避免图面太乱）
+  const catOn = (() => {
     const o = {};
     CAT_ORDER.forEach(k => { o[k] = k !== 'note' && k !== 'bom'; });
     return o;
-  });
-  const [showLowOnly, setShowLowOnly] = useState(false);
+  })();
   const [transLines, setTransLines] = useState([]);
   const [tool, setTool] = useState('view');
   const [shapes, setShapes] = useState([]);
@@ -59,7 +57,6 @@ export default function Drawing({ toast }) {
   });
   const [showEntry, setShowEntry] = useState(false);
   const [shots, setShots] = useState([]);      // 分区拍摄：每次一张
-  const [shotMode, setShotMode] = useState(false);
   const shotInputRef = useRef(null);
 
   const fileRef = useRef(null);
@@ -75,7 +72,7 @@ export default function Drawing({ toast }) {
     im.src = img;
   }, [img]);
 
-  useEffect(() => { draw(); }, [items, catOn, view, showLowOnly, shapes, draft]);
+  useEffect(() => { draw(); }, [items, view, shapes, draft]);
 
   function setDraftBoth(d) { draftRef.current = d; setDraft(d); }
 
@@ -144,8 +141,7 @@ export default function Drawing({ toast }) {
       for (const it of items) {
         if (!it.box) continue;
         if (!catOn[it.cat]) continue;
-        if (showLowOnly && it.conf >= 60) continue;
-        const b = it.box;
+          const b = it.box;
         const col = CATS[it.cat] ? CATS[it.cat].color : '#888';
         const x = b.x0 * sx, y = b.y0 * sy;
         const bw = (b.x1 - b.x0) * sx, bh = (b.y1 - b.y0) * sy;
@@ -203,6 +199,35 @@ export default function Drawing({ toast }) {
     setShapes(prev => prev.concat([Object.assign({}, s, { id: ++shapeId.current })]));
   }
 
+  // 公共：从源画布裁一块 → 放大 → 识别 → 坐标还原到全图预处理空间
+  async function ocrCrop(src, rx, ry, cw, ch, fFull, toOrig) {
+    const scale = Math.max(1, Math.min(2.5, 2200 / Math.max(cw, ch)));
+    const cv2 = document.createElement('canvas');
+    cv2.width = Math.round(cw * scale); cv2.height = Math.round(ch * scale);
+    const cx2 = cv2.getContext('2d');
+    cx2.fillStyle = '#fff'; cx2.fillRect(0, 0, cv2.width, cv2.height);
+    cx2.imageSmoothingQuality = 'high';
+    cx2.drawImage(src, rx, ry, cw, ch, 0, 0, cv2.width, cv2.height);
+    const res = await runOcr(cv2.toDataURL('image/png'), {
+      lang, psm: 6, maxSide: 2600, rotate: 0,
+      invert: null, adaptive: false, deskew: true,
+      perspective: false, flatten: true
+    });
+    const k = cw / res.image.width;
+    const units = (res.lineBoxes && res.lineBoxes.length ? res.lineBoxes : res.words || [])
+      .map(w => ({
+        text: w.text, conf: w.conf,
+        box: {
+          x0: (rx + w.box.x0 * k) * toOrig * fFull,
+          y0: (ry + w.box.y0 * k) * toOrig * fFull,
+          x1: (rx + w.box.x1 * k) * toOrig * fFull,
+          y1: (ry + w.box.y1 * k) * toOrig * fFull
+        }
+      }))
+      .filter(u => u.text && /[A-Za-z0-9\u4e00-\u9fff]/.test(u.text));
+    return units;
+  }
+
   // 把整图按角度转正，作为分块识别的底图
   function sourceCanvas(im, deg) {
     if (!deg) return im;
@@ -246,7 +271,7 @@ export default function Drawing({ toast }) {
     setBusy(true); setItems([]); setOcred(null); setTransLines([]);
     setStatus('准备分块…'); setPct(0);
     try {
-      const full = await preprocess(img, { invert: invert === 'auto' ? null : invert === 'on', rotate, maxSide: 3400 });
+      const full = await preprocess(img, { invert: null, rotate, maxSide: 3400 });
       const src = sourceCanvas(im0, rotate);
       const W = src.width || src.naturalWidth;
       const H = src.height || src.naturalHeight;
@@ -272,32 +297,10 @@ export default function Drawing({ toast }) {
           const ry = Math.max(0, Math.min(H - tileH, r * th - tileH * overlap / 2));
           const cw = Math.min(tileW, W - rx), ch = Math.min(tileH, H - ry);
           // 只放大不缩小：保证字不会被二次缩水
-          const scale = Math.max(1, Math.min(2.5, 2200 / Math.max(cw, ch)));
-          const cv2 = document.createElement('canvas');
-          cv2.width = Math.round(cw * scale); cv2.height = Math.round(ch * scale);
-          const cx2 = cv2.getContext('2d');
-          cx2.fillStyle = '#fff'; cx2.fillRect(0, 0, cv2.width, cv2.height);
-          cx2.imageSmoothingQuality = 'high';
-          cx2.drawImage(src, rx, ry, cw, ch, 0, 0, cv2.width, cv2.height);
-
           setStatus('识别第 ' + (n + 1) + '/' + total + ' 块…');
-          const res = await runOcr(cv2.toDataURL('image/png'), {
-            lang, psm: 6, maxSide: 2600, rotate: 0,
-            invert: null, adaptive: false, deskew: true,
-            perspective: false, flatten: true,
-            onProgress: (m, p) => { if (typeof p === 'number') setPct(Math.round(((n + (p || 0)) / total) * 100)); }
-          });
-          const k = cw / res.image.width;
-          const units = (res.lineBoxes && res.lineBoxes.length ? res.lineBoxes : res.words || []).map(w => ({
-            text: w.text, conf: w.conf,
-            box: {
-              x0: (rx + w.box.x0 * k) * toOrig * fFull,
-              y0: (ry + w.box.y0 * k) * toOrig * fFull,
-              x1: (rx + w.box.x1 * k) * toOrig * fFull,
-              y1: (ry + w.box.y1 * k) * toOrig * fFull
-            }
-          }));
-          for (const u of units) if (u.text && /[A-Za-z0-9\u4e00-\u9fff]/.test(u.text)) all.push(u);
+          const units = await ocrCrop(src, rx, ry, cw, ch, fFull, toOrig);
+          for (const u of units) all.push(u);
+          setPct(Math.round(((n + 1) / total) * 100));
           n++;
           setPct(Math.round((n / total) * 100));
         }
@@ -342,7 +345,7 @@ export default function Drawing({ toast }) {
       x.drawImage(im, rx, ry, rw, rh, 0, 0, c.width, c.height);
 
       const res = await runOcr(c.toDataURL('image/png'), {
-        lang, psm: 6, invert: invert === 'auto' ? null : invert === 'on',
+        lang, psm: 6, invert: null,
         maxSide: 3000, adaptive: hiAcc, deskew: true,
         onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
       });
@@ -350,7 +353,7 @@ export default function Drawing({ toast }) {
       // 全图预处理尺寸（用于坐标系换算）
       let full = ocred && ocred.image;
       if (!full) {
-        const fp = await preprocess(img, { invert: invert === 'auto' ? null : invert === 'on', maxSide: 3400, rotate });
+        const fp = await preprocess(img, { invert: null, maxSide: 3400, rotate });
         full = fp;
         setOcred({ lines: [], words: [], lineBoxes: [], image: fp, confidence: null });
       }
@@ -493,7 +496,7 @@ export default function Drawing({ toast }) {
     try {
       const res = await runOcr(img, {
         lang, psm: all ? psm : 6,
-        invert: invert === 'auto' ? null : invert === 'on',
+        invert: null,
         rotate,
         maxSide: 3400,
         adaptive: false, deskew: true, perspective: true, flatten: true,
@@ -835,7 +838,7 @@ export default function Drawing({ toast }) {
       {(img || items.length > 0) && (
         <>
           <div className="seg" style={{ width: '100%', marginBottom: 10 }}>
-            {VIEWS.map(v => (
+            {VIEWS.filter(v => (v.id === 'img' || v.id === 'mark') ? !!img : true).map(v => (
               <button key={v.id} className={'seg-item' + (view === v.id ? ' on' : '')} style={{ flex: 1 }}
                 onClick={() => setView(v.id)}>{v.label}</button>
             ))}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  LANGS, langLabel, langShort, translateText, detectLang, speak, getUsage,
+  LANGS, langShort, translateText, detectLang, speak, getUsage,
   offlineTranslate, getSettings, setSettings, clearCache
 } from '../lib/translate.js';
 import { load, save, KEYS, copyText, shareText } from '../lib/store.js';
