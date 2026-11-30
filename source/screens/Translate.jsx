@@ -260,7 +260,7 @@ function SettingsSheet({ onClose, toast }) {
   const [s, setS] = useState(getSettings());
   const [usage] = useState(getUsage());
   function saveSettings() {
-    setSettings({ email: s.email.trim(), autoVoice: s.autoVoice !== false });
+    setSettings({ email: s.email.trim(), autoVoice: s.autoVoice !== false, ocrKey: (s.ocrKey || '').trim() });
     toast('已保存');
     onClose();
   }
@@ -273,6 +273,13 @@ function SettingsSheet({ onClose, toast }) {
           value={s.email} onChange={e => setS({ ...s, email: e.target.value })} />
         <div className="hint" style={{ marginTop: 8 }}>
           在线翻译由 MyMemory 免费接口提供，单日有字符限额；填写邮箱可把额度从约 5000 字提高到约 50000 字。文字会发送到该服务，图纸照片只在手机本地识别。
+        </div>
+        <div className="divider" />
+        <div className="label">云端图纸识别密钥（OCR.space，可选）</div>
+        <input className="input" placeholder="填了就启用「云端识别」" value={s.ocrKey || ''}
+          onChange={e => setS({ ...s, ocrKey: e.target.value })} />
+        <div className="hint" style={{ marginTop: 6 }}>
+          去 ocr.space 免费注册（每月 2.5 万次）。启用后图纸照片会发送到该服务；涉密图纸请勿使用。
         </div>
         <div className="divider" />
         <label className="row between" style={{ alignItems: 'center' }}>

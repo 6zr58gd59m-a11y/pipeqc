@@ -98,7 +98,7 @@ function addUsage(chars, calls) {
 
 // ── 设置 ──
 export function getSettings() {
-  return Object.assign({ email: '', target: 'en', psm: 11 }, load(KEYS.settings, {}));
+  return Object.assign({ email: '', target: 'en', psm: 11, ocrKey: '' }, load(KEYS.settings, {}));
 }
 export function setSettings(s) {
   save(KEYS.settings, Object.assign(getSettings(), s));

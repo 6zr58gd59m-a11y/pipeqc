@@ -59,9 +59,80 @@ function loadImage(src) {
   });
 }
 
-// 预处理：放大 + 灰度 + 对比度拉伸，必要时反色（白线上黑底图纸）
+
+// ── 块状自适应阈值（替代全局 Otsu，解决阴影/不均匀光照）──
+function adaptiveThreshold(px, w, h, blockSize, k) {
+  const bs = blockSize || 48;
+  const nx = Math.ceil(w / bs), ny = Math.ceil(h / bs);
+  const means = new Float32Array(nx * ny);
+  const stds = new Float32Array(nx * ny);
+  for (let by = 0; by < ny; by++) {
+    for (let bx = 0; bx < nx; bx++) {
+      let sum = 0, sum2 = 0, n = 0;
+      const x0 = bx * bs, y0 = by * bs;
+      const x1 = Math.min(w, x0 + bs), y1 = Math.min(h, y0 + bs);
+      for (let y = y0; y < y1; y++) {
+        let i = (y * w + x0) * 4;
+        for (let x = x0; x < x1; x++, i += 4) {
+          const v = px[i];
+          sum += v; sum2 += v * v; n++;
+        }
+      }
+      const mean = n ? sum / n : 128;
+      const varr = n ? Math.max(0, sum2 / n - mean * mean) : 0;
+      means[by * nx + bx] = mean;
+      stds[by * nx + bx] = Math.sqrt(varr);
+    }
+  }
+  // 逐像素用所在块的阈值（Sauvola 近似）
+  for (let y = 0; y < h; y++) {
+    const by = Math.min(ny - 1, (y / bs) | 0);
+    for (let x = 0; x < w; x++) {
+      const bx = Math.min(nx - 1, (x / bs) | 0);
+      const mean = means[by * nx + bx];
+      const std = stds[by * nx + bx];
+      const thr = mean * (1 + k * (std / 128 - 1));
+      const i = (y * w + x) * 4;
+      const v = px[i] > thr ? 255 : 0;
+      px[i] = px[i + 1] = px[i + 2] = v;
+      px[i + 3] = 255;
+    }
+  }
+}
+
+// ── 自动纠偏：在缩略图上用投影方差找文字行角度 ──
+function estimateSkew(px, w, h) {
+  const pts = [];
+  for (let y = 0; y < h; y += 2) {
+    for (let x = 0; x < w; x += 2) {
+      const i = (y * w + x) * 4;
+      if (px[i] < 128) pts.push(x, y);
+    }
+  }
+  if (pts.length < 200) return 0;
+  let best = 0, bestVar = -1;
+  for (let deg = -4; deg <= 4; deg += 0.5) {
+    const rad = deg * Math.PI / 180;
+    const sn = Math.sin(rad), cs = Math.cos(rad);
+    const bins = new Int32Array(h + 2);
+    for (let i = 0; i < pts.length; i += 2) {
+      const yy = (-pts[i] * sn + pts[i + 1] * cs) | 0;
+      if (yy >= 0 && yy < h + 2) bins[yy]++;
+    }
+    let mean = 0;
+    for (let i = 0; i < bins.length; i++) mean += bins[i];
+    mean /= bins.length;
+    let varr = 0;
+    for (let i = 0; i < bins.length; i++) varr += (bins[i] - mean) * (bins[i] - mean);
+    if (varr > bestVar) { bestVar = varr; best = deg; }
+  }
+  return Math.abs(best) <= 0.5 ? 0 : best;
+}
+
+// 预处理：放大 + 灰度 + 对比度拉伸 + 锐化/自适应阈值 + 纠偏（白线上黑底图纸）
 export async function preprocess(dataUrl, opts = {}) {
   const img = await loadImage(dataUrl);
+  const autoDeskew = !!opts.deskew;
   const origW = img.naturalWidth || img.width;
   const origH = img.naturalHeight || img.height;
   const maxSide = opts.maxSide || 3600;
@@ -126,8 +197,25 @@ export async function preprocess(dataUrl, opts = {}) {
     }
   }
 
+  // 自适应局部阈值（默认开）：对阴影、不均匀光照、弯曲纸面效果明显
+  let skewUsed = 0;
+  if (opts.adaptive) {
+    if (autoDeskew) {
+      // 在缩略图上估角度
+      const sw = Math.min(700, w), sh = Math.round(h * (sw / w));
+      const sc = document.createElement('canvas');
+      sc.width = sw; sc.height = sh;
+      const sx2 = sc.getContext('2d', { willReadFrequently: true });
+      sx2.drawImage(c, 0, 0, w, h, 0, 0, sw, sh);
+      const sd = sx2.getImageData(0, 0, sw, sh);
+      adaptiveThreshold(sd.data, sw, sh, 32, 0.18);
+      skewUsed = estimateSkew(sd.data, sw, sh);
+    }
+    adaptiveThreshold(px, w, h, Math.max(24, Math.round(w / 40)), 0.18);
+  }
+
   // Otsu 二值化（可选）：照片阴影/低对比时效果明显
-  if (opts.binarize) {
+  if (!opts.adaptive && opts.binarize) {
     const hist = new Uint32Array(256);
     for (let i = 0; i < px.length; i += 4) hist[px[i]]++;
     const total = px.length / 4;
@@ -152,7 +240,7 @@ export async function preprocess(dataUrl, opts = {}) {
   }
 
   ctx.putImageData(data, 0, 0);
-  return { url: c.toDataURL('image/png'), width: w, height: h, origW, origH, inverted: invert };
+  return { url: c.toDataURL('image/png'), width: w, height: h, origW, origH, inverted: invert, skew: skewUsed };
 }
 
 function cleanLines(text) {
@@ -184,7 +272,10 @@ export async function runOcr(dataUrl, opts = {}) {
     invert: opts.invert,
     binarize: opts.binarize,
     maxSide: opts.maxSide,
-    sharpen: opts.sharpen
+    sharpen: opts.sharpen,
+    adaptive: opts.adaptive !== false,   // 默认开自适应阈值
+    deskew: opts.deskew !== false,       // 默认开自动纠偏
+    rotate: opts.rotate
   });
 
   if (!worker || workerLang !== lang) {

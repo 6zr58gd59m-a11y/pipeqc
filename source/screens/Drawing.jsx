@@ -6,6 +6,8 @@ import { findTerms } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
 import { LEVELS } from '../data/knowledge.js';
 import { copyText } from '../lib/store.js';
+import { cloudOcr } from '../lib/cloudocr.js';
+import { getSettings } from '../lib/translate.js';
 
 const VIEWS = [
   { id: 'img', label: '看图' },
@@ -271,8 +273,8 @@ export default function Drawing({ toast }) {
 
           setStatus('识别第 ' + (n + 1) + '/' + total + ' 块…');
           const res = await runOcr(cv2.toDataURL('image/png'), {
-            lang, psm: 6, binarize: hiAcc, maxSide: 2600, rotate: 0,
-            invert: null,
+            lang, psm: 6, maxSide: 2600, rotate: 0,
+            invert: null, adaptive: true, deskew: false,
             onProgress: (m, p) => { if (typeof p === 'number') setPct(Math.round(((n + (p || 0)) / total) * 100)); }
           });
           const k = cw / res.image.width;
@@ -328,8 +330,8 @@ export default function Drawing({ toast }) {
       x.drawImage(im, rx, ry, rw, rh, 0, 0, c.width, c.height);
 
       const res = await runOcr(c.toDataURL('image/png'), {
-        lang, psm: 6, invert: invert === 'auto' ? null : invert === 'on', binarize: hiAcc,
-        maxSide: 3000,
+        lang, psm: 6, invert: invert === 'auto' ? null : invert === 'on',
+        maxSide: 3000, adaptive: hiAcc, deskew: true,
         onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
       });
 
@@ -364,6 +366,28 @@ export default function Drawing({ toast }) {
     }
   }
 
+  // 云端识别：识别率最高（图片会上传到 OCR 服务）
+  async function doCloudOcr() {
+    if (!img) { toast('先选一张图纸'); return; }
+    const key = (getSettings().ocrKey || '').trim();
+    if (!key) { toast('先到「翻译 → ⚙️」里填云端识别密钥'); return; }
+    setBusy(true); setItems([]); setOcred(null); setTransLines([]);
+    setStatus('云端识别中…'); setPct(30);
+    try {
+      const res = await cloudOcr(img, { apiKey: key, lang });
+      setOcred({ lines: res.lines, words: res.units, lineBoxes: res.units, image: res.image, confidence: null });
+      setItems(annotate(res.units));
+      setPct(100); setStatus('');
+      toast('云端识别到 ' + res.units.length + ' 行');
+      setView('report');
+    } catch (e) {
+      setStatus('');
+      toast(e.message || '云端识别失败');
+    } finally {
+      setBusy(false); setPct(0);
+    }
+  }
+
   function pickFile() { if (fileRef.current) fileRef.current.click(); }
 
   function onFile(e) {
@@ -386,9 +410,9 @@ export default function Drawing({ toast }) {
       const res = await runOcr(img, {
         lang, psm: all ? psm : 6,
         invert: invert === 'auto' ? null : invert === 'on',
-        binarize: hiAcc,
         rotate,
         maxSide: 3400,
+        adaptive: hiAcc, deskew: true,
         onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
       });
       setOcred(res);
@@ -551,9 +575,12 @@ export default function Drawing({ toast }) {
         </label>
 
         <div className="row wrap" style={{ marginTop: 12 }}>
-          <button className="btn primary grow" onClick={() => doOcrTiles(3, 3)} disabled={busy || !img}>
-            {busy ? <><span className="spin" /> {status || '处理中'}</> : '分块识别（推荐）'}
+          <button className="btn primary grow" onClick={doCloudOcr} disabled={busy || !img}>
+            {busy ? <><span className="spin" /> {status || '处理中'}</> : '☁️ 云端识别（最准）'}
           </button>
+        </div>
+        <div className="row wrap" style={{ marginTop: 8 }}>
+          <button className="btn sm ghost grow" onClick={() => doOcrTiles(3, 3)} disabled={busy || !img}>本地分块识别</button>
         </div>
         <div className="row wrap" style={{ marginTop: 8 }}>
           <button className="btn sm ghost" onClick={() => doOcrTiles(2, 2)} disabled={busy || !img}>2×2 快</button>
@@ -562,7 +589,8 @@ export default function Drawing({ toast }) {
         </div>
         {busy && pct > 0 && <div className="progress" style={{ marginTop: 10 }}><i style={{ width: pct + '%' }} /></div>}
         <div className="hint" style={{ marginTop: 10 }}>
-          <b>整页识别只适合字大的图</b>。纸质图纸请切到「标注」→ 选「取字区」→ 框住标题栏/重量表/某一段，逐块识别，精度高很多。
+          <b>云端识别</b>：识别率最高，需要密钥（翻译页 ⚙️ 里填），<b>图片会上传到 OCR 服务商</b>。<br />
+          <b>本地分块</b>：不联网、图片不出手机，但对纸质图纸照片识别率有限。
         </div>
       </div>
 
