@@ -2672,6 +2672,11 @@ const MARK_COLOR = '#E11D48';
   const [hiAcc, setHiAcc] = _react.useState.call(void 0, true);
   const [noLines, setNoLines] = _react.useState.call(void 0, false);
   const [showFindings, setShowFindings] = _react.useState.call(void 0, true);
+  // 双语对照（英文文档自动翻译）
+  const [bi, setBi] = _react.useState.call(void 0, []);
+  const [biBusy, setBiBusy] = _react.useState.call(void 0, false);
+  const [biPct, setBiPct] = _react.useState.call(void 0, 0);
+  const [biDone, setBiDone] = _react.useState.call(void 0, false);
   const [zoom, setZoom] = _react.useState.call(void 0, 1);
   // 默认只显示有意义的类别（备注/材料表行不画框，避免图面太乱）
   // 默认全部类别都画框（否则识别出的"其他文字"不显示，看起来像没起作用）
@@ -3201,13 +3206,62 @@ const MARK_COLOR = '#E11D48';
       setItems(_dwgparsejs.annotate.call(void 0, units));
       setStatus(''); setPct(100);
       toast(units.length ? '深度学习识别到 ' + units.length + ' 条文字' : '没识别出文字');
-      if (units.length) setView('report');
+      if (units.length) {
+        setView('report');
+        if (mostlyEnglish(units)) {
+          toast('识别到英文文档，正在自动翻译…');
+          translateDoc(units);
+        }
+      }
     } catch (e) {
       setStatus('');
       toast(e.message || '深度学习识别失败');
     } finally {
       setBusy(false); setPct(0);
     }
+  }
+
+  // 英文文档自动翻译：逐行出中文，做成双语对照
+  async function translateDoc(units) {
+    const list = (units || []).filter(u => u.text && u.text.trim().length > 1);
+    if (!list.length) return;
+    const seen = new Set();
+    const lines = [];
+    for (const u of list) {
+      const t = u.text.trim();
+      if (seen.has(t)) continue;
+      seen.add(t);
+      lines.push(t);
+      if (lines.length >= 50) break;
+    }
+    setBiBusy(true); setBiPct(0); setBiDone(false);
+    try {
+      const res = await _translatejs.translateLines.call(void 0, lines, 'en', 'zh-CN', {
+        limit: 50, gap: 110,
+        onProgress: (p, i, total) => { setBiPct(Math.round((i / Math.max(1, total)) * 100)); }
+      });
+      const rows = res.map(r => ({ src: r.src, dst: r.dst, state: r.state }));
+      setBi(rows);
+      const quota = rows.some(r => r.state === 'quota');
+      setBiDone(true);
+      if (quota) toast('翻译额度用完，已翻 ' + rows.filter(r => r.dst).length + ' 行，明天可继续');
+    } catch (e) {
+      toast(e.message || '翻译失败');
+    } finally {
+      setBiBusy(false); setBiPct(0);
+    }
+  }
+
+  // 判断是否主要为英文
+  function mostlyEnglish(units) {
+    let ascii = 0, cjk = 0;
+    for (const u of units || []) {
+      for (const ch of u.text || '') {
+        if (/[A-Za-z]/.test(ch)) ascii++;
+        else if (/[一-鿿]/.test(ch)) cjk++;
+      }
+    }
+    return ascii > 40 && cjk / Math.max(1, ascii + cjk) < 0.15;
   }
 
   async function doOcr(all, srcDataUrl) {
@@ -3701,6 +3755,50 @@ const MARK_COLOR = '#E11D48';
                     , report.guide.qc.map((q, i) => (
                       React.createElement('div', { className: "small", key: i, style: { lineHeight: 1.75, paddingLeft: 12, textIndent: -12, color: 'var(--ok)' },}, "· " , q)
                     ))
+                  )
+                )
+              )
+
+              , report.wps && (
+                React.createElement('div', { className: "card",}
+                  , React.createElement('div', { className: "section-title", style: { margin: '0 0 8px' },}, "WPS 工艺参数" )
+                  , Object.values(report.wps).map((f, i) => (
+                    React.createElement('div', { key: i, style: { padding: '7px 0', borderBottom: '0.5px solid var(--line)' },}
+                      , React.createElement('div', { className: "small", style: { color: 'var(--muted)' },}, f.label)
+                      , React.createElement('div', { style: { fontWeight: 600, marginTop: 2 },}, f.value)
+                    )
+                  ))
+                  , React.createElement('div', { className: "hint", style: { marginTop: 8 },}, "参数由标签位置配对提取，请与原件核对；尤其确认母材组别、厚度范围、预热/层间温度是否覆盖实际焊缝。"
+
+                  )
+                )
+              )
+
+              , (biBusy || bi.length > 0) && (
+                React.createElement('div', { className: "card",}
+                  , React.createElement('div', { className: "row between" , style: { marginBottom: 8 },}
+                    , React.createElement('div', { className: "section-title", style: { margin: 0 },}, "双语对照")
+                    , biBusy && React.createElement('span', { className: "spin",} )
+                  )
+                  , biBusy && (
+                    React.createElement(React.Fragment, null
+                      , React.createElement('div', { className: "small muted" ,}, "正在翻译…（逐行）")
+                      , React.createElement('div', { className: "progress", style: { marginTop: 8 },}, React.createElement('i', { style: { width: biPct + '%' },} ))
+                    )
+                  )
+                  , bi.map((r, i) => (
+                    React.createElement('div', { key: i, style: { padding: '8px 0', borderBottom: i < bi.length - 1 ? '0.5px solid var(--line)' : 'none' },}
+                      , React.createElement('div', { className: "mono small" , style: { color: 'var(--muted)', wordBreak: 'break-word' },}, r.src)
+                      , React.createElement('div', { className: "small", style: { marginTop: 3, color: r.dst ? 'var(--text)' : 'var(--muted)' },}
+                        , r.dst || (r.state === 'quota' ? '（额度用完）' : '—')
+                      )
+                    )
+                  ))
+                  , !biBusy && bi.length > 0 && (
+                    React.createElement('div', { className: "row wrap" , style: { marginTop: 10 },}
+                      , React.createElement('button', { className: "btn sm ghost"  , onClick: () => _storejs.copyText.call(void 0, bi.map(r => r.src + '\n→ ' + r.dst).join('\n\n')).then(ok => toast(ok ? '已复制双语' : '复制失败')),}, "复制双语")
+                      , React.createElement('button', { className: "btn sm plain"  , onClick: () => itemSet && null, style: { display: 'none' },} )
+                    )
                   )
                 )
               )
@@ -4644,6 +4742,7 @@ __mods["lib/report.js"] = { fn: function(module, exports, require){ var React = 
 var _knowledgejs = require('../data/knowledge.js');
 var _dwgparsejs = require('./dwgparse.js');
 var _derivejs = require('./derive.js');
+var _wpsjs = require('./wps.js');
 
 function uniq(a) { return Array.from(new Set(a)); }
 
@@ -4830,9 +4929,9 @@ function nearest(o, pool) {
 
   // 5) 标题栏要素
   const allText = units.map(o => o.text).join('\n');
-  const dwgNo = (allText.match(/[A-Z]{2,4}\d{3,}P\d{2,}/i) || [])[0] || null;
+  let dwgNo = (allText.match(/[A-Z]{2,4}\d{3,}P\d{2,}/i) || [])[0] || null;
   const revM = allText.match(/\b(?:REV|REVISION|版本|版次)[.:\s]*([A-Z0-9]{1,3})\b/i);
-  const rev = revM ? revM[1] : null;
+  let rev = revM ? revM[1] : null;
   const hasPage = /共\s*\d+\s*页|PAGE/i.test(allText);
   const hasScale = /\bSCALE\b|比例/i.test(allText);
   const tbMissing = [];
@@ -4882,9 +4981,16 @@ function nearest(o, pool) {
   });
 
   const derived = _derivejs.deriveAll.call(void 0, blockList, ringList);
+  const guide = _knowledgejs.matchDrawingType.call(void 0, items);
+  const wps = guide && guide.id === 'wps' ? _wpsjs.extractWps.call(void 0, items.filter(it => it.box && it.text)) : null;
+
+  // WPS 文档：图号/版次直接取 WPS 字段（OCR 会把标签和值分成两个框，正则抓不到整串）
+  if (wps && wps.wpsNo) dwgNo = wps.wpsNo.value;
+  if (wps && wps.rev) rev = wps.rev.value;
 
   return {
-    guide: _knowledgejs.matchDrawingType.call(void 0, items),
+    guide,
+    wps,
     derived,
     blocks: blockList,
     rings: ringList,
@@ -5004,7 +5110,7 @@ function nearest(o, pool) {
   return L.join('\n');
 } exports.buildReportText = buildReportText;
 
-}, map: {"../data/knowledge.js":"data/knowledge.js","./dwgparse.js":"lib/dwgparse.js","./derive.js":"lib/derive.js"} };
+}, map: {"../data/knowledge.js":"data/knowledge.js","./dwgparse.js":"lib/dwgparse.js","./derive.js":"lib/derive.js","./wps.js":"lib/wps.js"} };
 __mods["data/knowledge.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 质检知识库 v2：每个结构 = 一套完整知识（是什么 / 控制点 / 检验 / 常见问题 / 标准方向 / 该问什么）
 // 说明：标准只给"方向"不给条文号——具体条款以项目规格书和现行标准为准，避免给你错误的判据。
 
@@ -5602,8 +5708,29 @@ __mods["data/knowledge.js"] = { fn: function(module, exports, require){ var Reac
     ]
   },
   {
+    id: 'wps',
+    match: [/WELDING\s*PROCEDURE/i, /WPS\s*(No|编号)/i, /welding\s*process/i, /preheating\s*temperature/i, /interpass/i],
+    label: '焊接工艺规程（WPS）',
+    what: '规定某条焊缝"用什么方法、什么焊材、什么参数、什么预热/层间温度、什么坡口"的工艺文件。核心是"照着它能焊出合格焊缝"。',
+    steps: [
+      '先看 WPS No. 与 Revision：确认是当前有效版本，且已被业主/船检批准',
+      '看适用条件：母材组别、厚度范围、管径范围、焊接位置——实际工件必须落在范围内',
+      '看焊接方法（如 136 = 药芯自保护/自动焊）与层道数、单面/双面',
+      '看关键参数：预热温度、层间温度上限、保护气体与纯度、焊材牌号',
+      '看坡口与组对要求（Joint preparation）：坡口角度、钝边、间隙',
+      '核对 PQR/WPQR 编号：WPS 必须由已评定的工艺支持'
+    ],
+    qc: [
+      'WPS 的适用厚度/材质/位置必须覆盖实际焊缝，超范围就是无证焊接',
+      '预热温度与层间温度是低温钢焊接的红线，现场必须实测记录（如 5°C / ≤150°C）',
+      '保护气体纯度（如 C1 99.5%）与流量要现场核对，气瓶要有证明',
+      '焊材牌号（如 KOBELCO DW-N609SV）与烘干制度必须一致，代用需走变更',
+      'WPS 版本与施工图要求对照，改版后旧版立即失效'
+    ]
+  },
+  {
     id: 'part-detail',
-    match: [/SECTION\s*[A-Z]?[-–]?[A-Z]/i, /\bDETAIL\b/i, /剖面/i, /详图/i, /\bVIEW\b/i, /\bSECTION\b/i, /DOUBLING/i, /SHELL\b/i],
+    match: [/SECTION\s*[A-Z]\s*[-–]\s*[A-Z]/i, /DETAIL\s*[A-Z]?\d/, /详图/i, /剖面\s*[A-Z]/, /DOUBLING/i, /^SHELL$/im],
     label: '机械零件图 / 详图',
     what: '用来把零件或局部结构做到位：主视图定整体，剖视看内部，详图放大关键部位，再配尺寸、公差、焊接符号和技术要求。核心是"这个零件长什么样、做到什么精度"。',
     steps: [
@@ -5819,6 +5946,75 @@ __mods["lib/derive.js"] = { fn: function(module, exports, require){ var React = 
     findings
   };
 } exports.deriveAll = deriveAll;
+
+}, map: {} };
+__mods["lib/wps.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// WPS（焊接工艺规程）字段提取：用「标签框 → 右边最近的框」做几何配对
+const FIELDS = [
+  { key: 'wpsNo', label: 'WPS No.', patterns: [/WPS\s*(?:No\.?|NUMBER)/i] },
+  { key: 'rev', label: 'Revision', patterns: [/Revision\s*(?:No\.?|NUMBER)?/i, /^REV[.:\s]/i, /版本|版次/] },
+  { key: 'manufacturer', label: '制造商', patterns: [/^Manufacturer$/i] },
+  { key: 'pqr', label: 'PQR 记录', patterns: [/qualification\s*test\s*records?/i] },
+  { key: 'process', label: '焊接方法', patterns: [/Welding\s*process/i] },
+  { key: 'position', label: '焊接位置', patterns: [/Welding\s*position/i] },
+  { key: 'jointType', label: '接头型式', patterns: [/Joint\s*type/i] },
+  { key: 'layer', label: '层道', patterns: [/Welding\s*layer/i] },
+  { key: 'backing', label: '背面', patterns: [/^Backing$/i] },
+  { key: 'preheat', label: '预热温度', patterns: [/preheating\s*temp/i, /preheat/i, /预热/] },
+  { key: 'interpass', label: '层间温度', patterns: [/interpass\s*temp/i, /层间温度/] },
+  { key: 'pwht', label: '焊后热处理', patterns: [/PWHT/i, /heat\s*treatment/i, /热处理/] },
+  { key: 'base1', label: '母材 1', patterns: [/Base\s*material\s*1/i] },
+  { key: 'base2', label: '母材 2', patterns: [/Base\s*material\s*2/i] },
+  { key: 'thickness', label: '厚度范围', patterns: [/Thickness\s*range/i] },
+  { key: 'diameter', label: '管径范围', patterns: [/Outside\s*diameter/i] },
+  { key: 'filler', label: '焊材', patterns: [/Filler\s*metal/i] },
+  { key: 'gas', label: '保护气体', patterns: [/Shielding\s*gas/i] }
+];
+
+function overlapY(a, b) {
+  const t = Math.max(a.y0, b.y0), btm = Math.min(a.y1, b.y1);
+  return btm - t;
+}
+
+ function extractWps(items) {
+  const withBox = (items || []).filter(it => it.box);
+  if (!withBox.length) return null;
+  const out = {};
+  const used = new Set();
+
+  for (const f of FIELDS) {
+    for (const it of withBox) {
+      if (used.has(it)) continue;
+      if (!f.patterns.some(re => re.test(it.text))) continue;
+      const lb = it.box;
+      const h = lb.y1 - lb.y0;
+      // 同行、在标签右侧最近的框
+      let best = null, bestD = Infinity;
+      for (const c of withBox) {
+        if (c === it || used.has(c)) continue;
+        const cb = c.box;
+        if (cb.x0 < lb.x1 - 4) continue;                 // 必须在右侧
+        if (overlapY(lb, cb) < h * 0.45) continue;        // 必须同一行
+        const d = cb.x0 - lb.x1;
+        if (d < bestD && d < 520) { bestD = d; best = c; }
+      }
+      if (best) {
+        out[f.key] = { label: f.label, value: best.text.trim() };
+        used.add(it); used.add(best);
+      } else {
+        // 有些表是「标签 值」同一框
+        const m = it.text.match(/[:：]\s*(.+)$/);
+        if (m && m[1].trim()) out[f.key] = { label: f.label, value: m[1].trim() };
+      }
+      break;
+    }
+  }
+  return Object.keys(out).length ? out : null;
+} exports.extractWps = extractWps;
+
+ function wpsSummary(w) {
+  if (!w) return [];
+  return Object.values(w).map(v => v.label + '：' + v.value);
+} exports.wpsSummary = wpsSummary;
 
 }, map: {} };
 __mods["lib/pdfin.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// PDF 导入：优先抽取文字层（矢量 PDF，100% 准确）；扫描版 PDF 渲染成高清图再识别

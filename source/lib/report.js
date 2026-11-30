@@ -2,6 +2,7 @@
 import { RULES, LEVELS, BASELINE, matchDrawingType } from '../data/knowledge.js';
 import { CATS, CAT_ORDER } from './dwgparse.js';
 import { deriveAll } from './derive.js';
+import { extractWps } from './wps.js';
 
 function uniq(a) { return Array.from(new Set(a)); }
 
@@ -188,9 +189,9 @@ export function analyze(items) {
 
   // 5) 标题栏要素
   const allText = units.map(o => o.text).join('\n');
-  const dwgNo = (allText.match(/[A-Z]{2,4}\d{3,}P\d{2,}/i) || [])[0] || null;
+  let dwgNo = (allText.match(/[A-Z]{2,4}\d{3,}P\d{2,}/i) || [])[0] || null;
   const revM = allText.match(/\b(?:REV|REVISION|版本|版次)[.:\s]*([A-Z0-9]{1,3})\b/i);
-  const rev = revM ? revM[1] : null;
+  let rev = revM ? revM[1] : null;
   const hasPage = /共\s*\d+\s*页|PAGE/i.test(allText);
   const hasScale = /\bSCALE\b|比例/i.test(allText);
   const tbMissing = [];
@@ -240,9 +241,16 @@ export function analyze(items) {
   });
 
   const derived = deriveAll(blockList, ringList);
+  const guide = matchDrawingType(items);
+  const wps = guide && guide.id === 'wps' ? extractWps(items.filter(it => it.box && it.text)) : null;
+
+  // WPS 文档：图号/版次直接取 WPS 字段（OCR 会把标签和值分成两个框，正则抓不到整串）
+  if (wps && wps.wpsNo) dwgNo = wps.wpsNo.value;
+  if (wps && wps.rev) rev = wps.rev.value;
 
   return {
-    guide: matchDrawingType(items),
+    guide,
+    wps,
     derived,
     blocks: blockList,
     rings: ringList,

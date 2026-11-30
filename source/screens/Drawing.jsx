@@ -42,6 +42,11 @@ export default function Drawing({ toast }) {
   const [hiAcc, setHiAcc] = useState(true);
   const [noLines, setNoLines] = useState(false);
   const [showFindings, setShowFindings] = useState(true);
+  // 双语对照（英文文档自动翻译）
+  const [bi, setBi] = useState([]);
+  const [biBusy, setBiBusy] = useState(false);
+  const [biPct, setBiPct] = useState(0);
+  const [biDone, setBiDone] = useState(false);
   const [zoom, setZoom] = useState(1);
   // 默认只显示有意义的类别（备注/材料表行不画框，避免图面太乱）
   // 默认全部类别都画框（否则识别出的"其他文字"不显示，看起来像没起作用）
@@ -571,13 +576,62 @@ export default function Drawing({ toast }) {
       setItems(annotate(units));
       setStatus(''); setPct(100);
       toast(units.length ? '深度学习识别到 ' + units.length + ' 条文字' : '没识别出文字');
-      if (units.length) setView('report');
+      if (units.length) {
+        setView('report');
+        if (mostlyEnglish(units)) {
+          toast('识别到英文文档，正在自动翻译…');
+          translateDoc(units);
+        }
+      }
     } catch (e) {
       setStatus('');
       toast(e.message || '深度学习识别失败');
     } finally {
       setBusy(false); setPct(0);
     }
+  }
+
+  // 英文文档自动翻译：逐行出中文，做成双语对照
+  async function translateDoc(units) {
+    const list = (units || []).filter(u => u.text && u.text.trim().length > 1);
+    if (!list.length) return;
+    const seen = new Set();
+    const lines = [];
+    for (const u of list) {
+      const t = u.text.trim();
+      if (seen.has(t)) continue;
+      seen.add(t);
+      lines.push(t);
+      if (lines.length >= 50) break;
+    }
+    setBiBusy(true); setBiPct(0); setBiDone(false);
+    try {
+      const res = await translateLines(lines, 'en', 'zh-CN', {
+        limit: 50, gap: 110,
+        onProgress: (p, i, total) => { setBiPct(Math.round((i / Math.max(1, total)) * 100)); }
+      });
+      const rows = res.map(r => ({ src: r.src, dst: r.dst, state: r.state }));
+      setBi(rows);
+      const quota = rows.some(r => r.state === 'quota');
+      setBiDone(true);
+      if (quota) toast('翻译额度用完，已翻 ' + rows.filter(r => r.dst).length + ' 行，明天可继续');
+    } catch (e) {
+      toast(e.message || '翻译失败');
+    } finally {
+      setBiBusy(false); setBiPct(0);
+    }
+  }
+
+  // 判断是否主要为英文
+  function mostlyEnglish(units) {
+    let ascii = 0, cjk = 0;
+    for (const u of units || []) {
+      for (const ch of u.text || '') {
+        if (/[A-Za-z]/.test(ch)) ascii++;
+        else if (/[一-鿿]/.test(ch)) cjk++;
+      }
+    }
+    return ascii > 40 && cjk / Math.max(1, ascii + cjk) < 0.15;
   }
 
   async function doOcr(all, srcDataUrl) {
@@ -1074,6 +1128,50 @@ export default function Drawing({ toast }) {
                   </>
                 )}
               </div>
+
+              {report.wps && (
+                <div className="card">
+                  <div className="section-title" style={{ margin: '0 0 8px' }}>WPS 工艺参数</div>
+                  {Object.values(report.wps).map((f, i) => (
+                    <div key={i} style={{ padding: '7px 0', borderBottom: '0.5px solid var(--line)' }}>
+                      <div className="small" style={{ color: 'var(--muted)' }}>{f.label}</div>
+                      <div style={{ fontWeight: 600, marginTop: 2 }}>{f.value}</div>
+                    </div>
+                  ))}
+                  <div className="hint" style={{ marginTop: 8 }}>
+                    参数由标签位置配对提取，请与原件核对；尤其确认母材组别、厚度范围、预热/层间温度是否覆盖实际焊缝。
+                  </div>
+                </div>
+              )}
+
+              {(biBusy || bi.length > 0) && (
+                <div className="card">
+                  <div className="row between" style={{ marginBottom: 8 }}>
+                    <div className="section-title" style={{ margin: 0 }}>双语对照</div>
+                    {biBusy && <span className="spin" />}
+                  </div>
+                  {biBusy && (
+                    <>
+                      <div className="small muted">正在翻译…（逐行）</div>
+                      <div className="progress" style={{ marginTop: 8 }}><i style={{ width: biPct + '%' }} /></div>
+                    </>
+                  )}
+                  {bi.map((r, i) => (
+                    <div key={i} style={{ padding: '8px 0', borderBottom: i < bi.length - 1 ? '0.5px solid var(--line)' : 'none' }}>
+                      <div className="mono small" style={{ color: 'var(--muted)', wordBreak: 'break-word' }}>{r.src}</div>
+                      <div className="small" style={{ marginTop: 3, color: r.dst ? 'var(--text)' : 'var(--muted)' }}>
+                        {r.dst || (r.state === 'quota' ? '（额度用完）' : '—')}
+                      </div>
+                    </div>
+                  ))}
+                  {!biBusy && bi.length > 0 && (
+                    <div className="row wrap" style={{ marginTop: 10 }}>
+                      <button className="btn sm ghost" onClick={() => copyText(bi.map(r => r.src + '\n→ ' + r.dst).join('\n\n')).then(ok => toast(ok ? '已复制双语' : '复制失败'))}>复制双语</button>
+                      <button className="btn sm plain" onClick={() => itemSet && null} style={{ display: 'none' }} />
+                    </div>
+                  )}
+                </div>
+              )}
 
               {report.blocks.length > 0 && (
                 <div className="card">

@@ -595,8 +595,29 @@ export const DRAWING_TYPES = [
     ]
   },
   {
+    id: 'wps',
+    match: [/WELDING\s*PROCEDURE/i, /WPS\s*(No|编号)/i, /welding\s*process/i, /preheating\s*temperature/i, /interpass/i],
+    label: '焊接工艺规程（WPS）',
+    what: '规定某条焊缝"用什么方法、什么焊材、什么参数、什么预热/层间温度、什么坡口"的工艺文件。核心是"照着它能焊出合格焊缝"。',
+    steps: [
+      '先看 WPS No. 与 Revision：确认是当前有效版本，且已被业主/船检批准',
+      '看适用条件：母材组别、厚度范围、管径范围、焊接位置——实际工件必须落在范围内',
+      '看焊接方法（如 136 = 药芯自保护/自动焊）与层道数、单面/双面',
+      '看关键参数：预热温度、层间温度上限、保护气体与纯度、焊材牌号',
+      '看坡口与组对要求（Joint preparation）：坡口角度、钝边、间隙',
+      '核对 PQR/WPQR 编号：WPS 必须由已评定的工艺支持'
+    ],
+    qc: [
+      'WPS 的适用厚度/材质/位置必须覆盖实际焊缝，超范围就是无证焊接',
+      '预热温度与层间温度是低温钢焊接的红线，现场必须实测记录（如 5°C / ≤150°C）',
+      '保护气体纯度（如 C1 99.5%）与流量要现场核对，气瓶要有证明',
+      '焊材牌号（如 KOBELCO DW-N609SV）与烘干制度必须一致，代用需走变更',
+      'WPS 版本与施工图要求对照，改版后旧版立即失效'
+    ]
+  },
+  {
     id: 'part-detail',
-    match: [/SECTION\s*[A-Z]?[-–]?[A-Z]/i, /\bDETAIL\b/i, /剖面/i, /详图/i, /\bVIEW\b/i, /\bSECTION\b/i, /DOUBLING/i, /SHELL\b/i],
+    match: [/SECTION\s*[A-Z]\s*[-–]\s*[A-Z]/i, /DETAIL\s*[A-Z]?\d/, /详图/i, /剖面\s*[A-Z]/, /DOUBLING/i, /^SHELL$/im],
     label: '机械零件图 / 详图',
     what: '用来把零件或局部结构做到位：主视图定整体，剖视看内部，详图放大关键部位，再配尺寸、公差、焊接符号和技术要求。核心是"这个零件长什么样、做到什么精度"。',
     steps: [
