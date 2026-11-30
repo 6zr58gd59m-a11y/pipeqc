@@ -2668,6 +2668,7 @@ const MARK_COLOR = '#E11D48';
   const [psm, setPsm] = _react.useState.call(void 0, 11);
   const [rotate, setRotate] = _react.useState.call(void 0, 0);
   const [hiAcc, setHiAcc] = _react.useState.call(void 0, true);
+  const [noLines, setNoLines] = _react.useState.call(void 0, false);
   const [zoom, setZoom] = _react.useState.call(void 0, 1);
   // 默认只显示有意义的类别（备注/材料表行不画框，避免图面太乱）
   const catOn = (() => {
@@ -2984,7 +2985,7 @@ const MARK_COLOR = '#E11D48';
 
       const res = await _ocrjs.runOcr.call(void 0, c.toDataURL('image/png'), {
         lang, psm: 6, invert: null,
-        maxSide: 3000, adaptive: hiAcc, deskew: true,
+        maxSide: 3000, adaptive: hiAcc, deskew: true, lineRemoval: noLines,
         onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
       });
 
@@ -3303,6 +3304,10 @@ const MARK_COLOR = '#E11D48';
         , React.createElement('label', { className: "row between" , style: { marginTop: 10, alignItems: 'center' },}
           , React.createElement('span', { className: "small",}, "高精度模式（锐化+二值化，慢一些）")
           , React.createElement('input', { type: "checkbox", checked: hiAcc, style: { width: 22, height: 22 }, onChange: e => setHiAcc(e.target.checked),} )
+        )
+        , React.createElement('label', { className: "row between" , style: { marginTop: 10, alignItems: 'center' },}
+          , React.createElement('span', { className: "small",}, "去长直线（图纸线条多时试试）")
+          , React.createElement('input', { type: "checkbox", checked: noLines, style: { width: 22, height: 22 }, onChange: e => setNoLines(e.target.checked),} )
         )
 
         , React.createElement('div', { className: "row wrap" , style: { marginTop: 12 },}
@@ -3959,6 +3964,20 @@ function estimateSkew(px, w, h) {
     }
   }
 
+  // 去线条：工程图纸的长直线会严重干扰识别（在二值化之后做最有效）
+  if (opts.lineRemoval) {
+    try {
+      const c3 = document.createElement('canvas');
+      c3.width = w; c3.height = h;
+      const x3 = c3.getContext('2d');
+      x3.putImageData(new ImageData(new Uint8ClampedArray(px), w, h), 0, 0);
+      _docscanjs.removeLines.call(void 0, c3, { minH: Math.max(24, Math.round(w * 0.015)), minV: Math.max(24, Math.round(h * 0.015)) });
+      const out = x3.getImageData(0, 0, w, h).data;
+      for (let i = 0; i < px.length; i++) px[i] = out[i];
+    } catch (e) { /* 忽略 */ }
+    ctx.putImageData(data, 0, 0);
+  }
+
   // 自适应局部阈值（默认开）：对阴影、不均匀光照、弯曲纸面效果明显
   let skewUsed = 0;
   if (opts.adaptive) {
@@ -4036,6 +4055,7 @@ function cleanLines(text) {
     maxSide: opts.maxSide,
     sharpen: opts.sharpen,
     adaptive: opts.adaptive !== false,   // 默认开自适应阈值
+    lineRemoval: !!opts.lineRemoval,      // 去长直线（图纸用）
     deskew: opts.deskew !== false,       // 默认开自动纠偏
     rotate: opts.rotate
   });
@@ -4312,6 +4332,57 @@ function solve8(A, b) {
   ctx.putImageData(img, 0, 0);
   return canvas;
 } exports.flattenShadows = flattenShadows;
+
+// 去线条：工程图纸里大量长直线会干扰识别，先把「长横线/长竖线」抹掉，只留文字
+// 思路：二值化 → 逐行找连续黑像素长串（超过阈值视为线）→ 抹白；竖列同理
+ function removeLines(canvas, opts = {}) {
+  const w = canvas.width, h = canvas.height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const img = ctx.getImageData(0, 0, w, h);
+  const p = img.data;
+
+  // 局部自适应二值化已有，这里直接按亮度取二值
+  const bin = new Uint8Array(w * h);
+  for (let i = 0, j = 0; i < p.length; i += 4, j++) {
+    bin[j] = (p[i] * 0.299 + p[i + 1] * 0.587 + p[i + 2] * 0.114) < 128 ? 1 : 0;
+  }
+
+  const minH = opts.minH || Math.max(30, Math.round(w * 0.02));   // 横线最短长度
+  const minV = opts.minV || Math.max(30, Math.round(h * 0.02));   // 竖线最短长度
+  const removed = { h: 0, v: 0 };
+
+  // 抹长横线
+  for (let y = 0; y < h; y++) {
+    let x = 0;
+    while (x < w) {
+      if (!bin[y * w + x]) { x++; continue; }
+      let e = x;
+      while (e < w && bin[y * w + e]) e++;
+      if (e - x >= minH) { for (let k = x; k < e; k++) bin[y * w + k] = 0; removed.h++; }
+      x = e;
+    }
+  }
+  // 抹长竖线
+  for (let x = 0; x < w; x++) {
+    let y = 0;
+    while (y < h) {
+      if (!bin[y * w + x]) { y++; continue; }
+      let e = y;
+      while (e < h && bin[e * w + x]) e++;
+      if (e - y >= minV) { for (let k = y; k < e; k++) bin[k * w + x] = 0; removed.v++; }
+      y = e;
+    }
+  }
+
+  // 写回：黑=文字
+  for (let i = 0, j = 0; i < p.length; i += 4, j++) {
+    const v = bin[j] ? 0 : 255;
+    p[i] = p[i + 1] = p[i + 2] = v;
+    p[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return removed;
+} exports.removeLines = removeLines;
 
 }, map: {} };
 __mods["lib/dwgparse.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 图纸文字解析：把 OCR 出来的每个文字块归类成图纸语义字段

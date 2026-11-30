@@ -184,3 +184,54 @@ export function flattenShadows(canvas) {
   ctx.putImageData(img, 0, 0);
   return canvas;
 }
+
+// 去线条：工程图纸里大量长直线会干扰识别，先把「长横线/长竖线」抹掉，只留文字
+// 思路：二值化 → 逐行找连续黑像素长串（超过阈值视为线）→ 抹白；竖列同理
+export function removeLines(canvas, opts = {}) {
+  const w = canvas.width, h = canvas.height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const img = ctx.getImageData(0, 0, w, h);
+  const p = img.data;
+
+  // 局部自适应二值化已有，这里直接按亮度取二值
+  const bin = new Uint8Array(w * h);
+  for (let i = 0, j = 0; i < p.length; i += 4, j++) {
+    bin[j] = (p[i] * 0.299 + p[i + 1] * 0.587 + p[i + 2] * 0.114) < 128 ? 1 : 0;
+  }
+
+  const minH = opts.minH || Math.max(30, Math.round(w * 0.02));   // 横线最短长度
+  const minV = opts.minV || Math.max(30, Math.round(h * 0.02));   // 竖线最短长度
+  const removed = { h: 0, v: 0 };
+
+  // 抹长横线
+  for (let y = 0; y < h; y++) {
+    let x = 0;
+    while (x < w) {
+      if (!bin[y * w + x]) { x++; continue; }
+      let e = x;
+      while (e < w && bin[y * w + e]) e++;
+      if (e - x >= minH) { for (let k = x; k < e; k++) bin[y * w + k] = 0; removed.h++; }
+      x = e;
+    }
+  }
+  // 抹长竖线
+  for (let x = 0; x < w; x++) {
+    let y = 0;
+    while (y < h) {
+      if (!bin[y * w + x]) { y++; continue; }
+      let e = y;
+      while (e < h && bin[e * w + x]) e++;
+      if (e - y >= minV) { for (let k = y; k < e; k++) bin[k * w + x] = 0; removed.v++; }
+      y = e;
+    }
+  }
+
+  // 写回：黑=文字
+  for (let i = 0, j = 0; i < p.length; i += 4, j++) {
+    const v = bin[j] ? 0 : 255;
+    p[i] = p[i + 1] = p[i + 2] = v;
+    p[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return removed;
+}

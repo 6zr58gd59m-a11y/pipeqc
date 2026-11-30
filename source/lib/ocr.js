@@ -1,4 +1,4 @@
-import { detectQuad, rectify, flattenShadows } from './docscan.js';
+import { detectQuad, rectify, flattenShadows, removeLines } from './docscan.js';
 
 // 图纸文字识别（OCR）：用 tesseract.js，在本地 WebAssembly 里跑，图片不出手机
 const BASES = [
@@ -224,6 +224,20 @@ export async function preprocess(dataUrl, opts = {}) {
     }
   }
 
+  // 去线条：工程图纸的长直线会严重干扰识别（在二值化之后做最有效）
+  if (opts.lineRemoval) {
+    try {
+      const c3 = document.createElement('canvas');
+      c3.width = w; c3.height = h;
+      const x3 = c3.getContext('2d');
+      x3.putImageData(new ImageData(new Uint8ClampedArray(px), w, h), 0, 0);
+      removeLines(c3, { minH: Math.max(24, Math.round(w * 0.015)), minV: Math.max(24, Math.round(h * 0.015)) });
+      const out = x3.getImageData(0, 0, w, h).data;
+      for (let i = 0; i < px.length; i++) px[i] = out[i];
+    } catch (e) { /* 忽略 */ }
+    ctx.putImageData(data, 0, 0);
+  }
+
   // 自适应局部阈值（默认开）：对阴影、不均匀光照、弯曲纸面效果明显
   let skewUsed = 0;
   if (opts.adaptive) {
@@ -301,6 +315,7 @@ export async function runOcr(dataUrl, opts = {}) {
     maxSide: opts.maxSide,
     sharpen: opts.sharpen,
     adaptive: opts.adaptive !== false,   // 默认开自适应阈值
+    lineRemoval: !!opts.lineRemoval,      // 去长直线（图纸用）
     deskew: opts.deskew !== false,       // 默认开自动纠偏
     rotate: opts.rotate
   });

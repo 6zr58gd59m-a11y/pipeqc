@@ -38,6 +38,7 @@ export default function Drawing({ toast }) {
   const [psm, setPsm] = useState(11);
   const [rotate, setRotate] = useState(0);
   const [hiAcc, setHiAcc] = useState(true);
+  const [noLines, setNoLines] = useState(false);
   const [zoom, setZoom] = useState(1);
   // 默认只显示有意义的类别（备注/材料表行不画框，避免图面太乱）
   const catOn = (() => {
@@ -354,7 +355,7 @@ export default function Drawing({ toast }) {
 
       const res = await runOcr(c.toDataURL('image/png'), {
         lang, psm: 6, invert: null,
-        maxSide: 3000, adaptive: hiAcc, deskew: true,
+        maxSide: 3000, adaptive: hiAcc, deskew: true, lineRemoval: noLines,
         onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
       });
 
@@ -673,6 +674,10 @@ export default function Drawing({ toast }) {
         <label className="row between" style={{ marginTop: 10, alignItems: 'center' }}>
           <span className="small">高精度模式（锐化+二值化，慢一些）</span>
           <input type="checkbox" checked={hiAcc} style={{ width: 22, height: 22 }} onChange={e => setHiAcc(e.target.checked)} />
+        </label>
+        <label className="row between" style={{ marginTop: 10, alignItems: 'center' }}>
+          <span className="small">去长直线（图纸线条多时试试）</span>
+          <input type="checkbox" checked={noLines} style={{ width: 22, height: 22 }} onChange={e => setNoLines(e.target.checked)} />
         </label>
 
         <div className="row wrap" style={{ marginTop: 12 }}>
