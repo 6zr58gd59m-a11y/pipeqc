@@ -869,7 +869,7 @@ function SettingsSheet({ onClose, toast }) {
   const [s, setS] = _react.useState.call(void 0, _translatejs.getSettings.call(void 0, ));
   const [usage] = _react.useState.call(void 0, _translatejs.getUsage.call(void 0, ));
   function saveSettings() {
-    _translatejs.setSettings.call(void 0, { email: s.email.trim(), autoVoice: s.autoVoice !== false, ocrKey: (s.ocrKey || '').trim() });
+    _translatejs.setSettings.call(void 0, { email: s.email.trim(), autoVoice: s.autoVoice !== false });
     toast('已保存');
     onClose();
   }
@@ -881,13 +881,6 @@ function SettingsSheet({ onClose, toast }) {
         , React.createElement('input', { className: "input", type: "email", inputMode: "email", placeholder: "you@example.com",
           value: s.email, onChange: e => setS({ ...s, email: e.target.value }),} )
         , React.createElement('div', { className: "hint", style: { marginTop: 8 },}, "在线翻译由 MyMemory 免费接口提供，单日有字符限额；填写邮箱可把额度从约 5000 字提高到约 50000 字。文字会发送到该服务，图纸照片只在手机本地识别。"
-
-        )
-        , React.createElement('div', { className: "divider",} )
-        , React.createElement('div', { className: "label",}, "云端图纸识别密钥（OCR.space，可选）")
-        , React.createElement('input', { className: "input", placeholder: "填了就启用「云端识别」", value: s.ocrKey || '',
-          onChange: e => setS({ ...s, ocrKey: e.target.value }),} )
-        , React.createElement('div', { className: "hint", style: { marginTop: 6 },}, "去 ocr.space 免费注册（每月 2.5 万次）。启用后图纸照片会发送到该服务；涉密图纸请勿使用。"
 
         )
         , React.createElement('div', { className: "divider",} )
@@ -2451,7 +2444,6 @@ var _glossaryjs = require('../data/glossary.js');
 var _reportjs = require('../lib/report.js');
 var _knowledgejs = require('../data/knowledge.js');
 var _storejs = require('../lib/store.js');
-var _cloudocrjs = require('../lib/cloudocr.js');
 
 
 const VIEWS = [
@@ -2503,6 +2495,9 @@ const MARK_COLOR = '#E11D48';
     feats: { fixed: false, sliding: false, head: false, cg: false, hydro: false, vacuum: false }
   });
   const [showEntry, setShowEntry] = _react.useState.call(void 0, false);
+  const [shots, setShots] = _react.useState.call(void 0, []);      // 分区拍摄：每次一张
+  const [shotMode, setShotMode] = _react.useState.call(void 0, false);
+  const shotInputRef = _react.useRef.call(void 0, null);
 
   const fileRef = _react.useRef.call(void 0, null);
   const canvasRef = _react.useRef.call(void 0, null);
@@ -2811,26 +2806,65 @@ const MARK_COLOR = '#E11D48';
     }
   }
 
-  // 云端识别：识别率最高（图片会上传到 OCR 服务）
-  async function doCloudOcr() {
-    if (!img) { toast('先选一张图纸'); return; }
-    const key = (_translatejs.getSettings.call(void 0, ).ocrKey || '').trim();
-    if (!key) { toast('先到「翻译 → ⚙️」里填云端识别密钥'); return; }
-    setBusy(true); setItems([]); setOcred(null); setTransLines([]);
-    setStatus('云端识别中…'); setPct(30);
+  // ── 分区拍摄：一张只拍一块，原分辨率识别，累积成一份报告 ──
+  function pickShot() { if (shotInputRef.current) shotInputRef.current.click(); }
+
+  async function onShotFile(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    const dataUrl = await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.onerror = () => rej(new Error('读取失败'));
+      fr.readAsDataURL(f);
+    }).catch(() => null);
+    if (!dataUrl) { toast('图片读取失败'); return; }
+
+    setBusy(true); setStatus('识别这一块…'); setPct(30);
     try {
-      const res = await _cloudocrjs.cloudOcr.call(void 0, img, { apiKey: key, lang });
-      setOcred({ lines: res.lines, words: res.units, lineBoxes: res.units, image: res.image, confidence: null });
-      setItems(_dwgparsejs.annotate.call(void 0, res.units));
+      const res = await _ocrjs.runOcr.call(void 0, dataUrl, {
+        lang, psm: 6, maxSide: 3600, sharpen: true, adaptive: false, deskew: true, rotate: 0,
+        onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
+      });
+      const src = (res.lineBoxes && res.lineBoxes.length ? res.lineBoxes : res.words || []);
+      // 判断这块字够不够大：取行高中位数（原图像素）
+      const heights = src.map(w => w.box ? (w.box.y1 - w.box.y0) : 0).filter(h => h > 0).sort((a, b) => a - b);
+      const medH = heights.length ? heights[Math.floor(heights.length / 2)] : 0;
+      const avgConf = src.length ? Math.round(src.reduce((a, w) => a + (w.conf || 0), 0) / src.length) : 0;
+      const units = src.map(w => ({ text: w.text, conf: w.conf, box: null }));
+      const good = units.filter(u => u.text && /[A-Za-z0-9\u4e00-\u9fff]/.test(u.text));
+      const tooSmall = medH > 0 && medH < 18;
+      const lowConf = good.length > 0 && avgConf < 62;
+      const needRetake = tooSmall || lowConf || good.length === 0;
+      setShots(prev => prev.concat([{
+        id: Date.now(), count: good.length, thumb: dataUrl, units: good,
+        medH: Math.round(medH), avgConf, needRetake
+      }]));
       setPct(100); setStatus('');
-      toast('云端识别到 ' + res.units.length + ' 行');
-      setView('report');
-    } catch (e) {
+      if (needRetake) {
+        toast(tooSmall ? '这块字太小（行高约 ' + Math.round(medH) + 'px），靠近重拍会更准' : (good.length ? '识别质量偏低，建议重拍这块' : '这块没读出字，靠近一点重拍'));
+      } else {
+        toast('这一块识别到 ' + good.length + ' 条（行高 ' + Math.round(medH) + 'px，均信 ' + avgConf + '%）');
+      }
+    } catch (err) {
       setStatus('');
-      toast(e.message || '云端识别失败');
+      toast(err.message || '识别失败');
     } finally {
       setBusy(false); setPct(0);
     }
+  }
+
+  // 把多张的结果合成一份报告
+  function buildFromShots() {
+    const all = [];
+    for (const s of shots) for (const u of s.units) all.push(u);
+    if (!all.length) { toast('还没有识别到内容'); return; }
+    setItems(_dwgparsejs.annotate.call(void 0, all));
+    setOcred({ lines: all.map(u => u.text), words: all, lineBoxes: all, image: null, confidence: null });
+    setTransLines(all.map(u => ({ src: u.text, dst: '', terms: _glossaryjs.findTerms.call(void 0, u.text), state: 'shot' })));
+    setView('report');
+    toast('已合并 ' + shots.length + ' 张，共 ' + all.length + ' 条');
   }
 
   function pickFile() { if (fileRef.current) fileRef.current.click(); }
@@ -2977,6 +3011,7 @@ const MARK_COLOR = '#E11D48';
       )
 
       , React.createElement('input', { ref: fileRef, type: "file", accept: "image/*", capture: "environment", style: { display: 'none' }, onChange: onFile,} )
+      , React.createElement('input', { ref: shotInputRef, type: "file", accept: "image/*", capture: "environment", style: { display: 'none' }, onChange: onShotFile,} )
 
       , React.createElement('div', { className: "card", style: { marginTop: 12 },}
         , !img
@@ -3020,12 +3055,9 @@ const MARK_COLOR = '#E11D48';
         )
 
         , React.createElement('div', { className: "row wrap" , style: { marginTop: 12 },}
-          , React.createElement('button', { className: "btn primary grow"  , onClick: doCloudOcr, disabled: busy || !img,}
-            , busy ? React.createElement(React.Fragment, null, React.createElement('span', { className: "spin",} ), " " , status || '处理中') : '☁️ 云端识别（最准）'
+          , React.createElement('button', { className: "btn primary grow"  , onClick: () => doOcrTiles(3, 3), disabled: busy || !img,}
+            , busy ? React.createElement(React.Fragment, null, React.createElement('span', { className: "spin",} ), " " , status || '处理中') : '分块识别整页'
           )
-        )
-        , React.createElement('div', { className: "row wrap" , style: { marginTop: 8 },}
-          , React.createElement('button', { className: "btn sm ghost grow"   , onClick: () => doOcrTiles(3, 3), disabled: busy || !img,}, "本地分块识别")
         )
         , React.createElement('div', { className: "row wrap" , style: { marginTop: 8 },}
           , React.createElement('button', { className: "btn sm ghost"  , onClick: () => doOcrTiles(2, 2), disabled: busy || !img,}, "2×2 快" )
@@ -3033,9 +3065,53 @@ const MARK_COLOR = '#E11D48';
           , React.createElement('button', { className: "btn sm plain"  , onClick: () => doOcr(true), disabled: busy || !img,}, "整页（字大时用）")
         )
         , busy && pct > 0 && React.createElement('div', { className: "progress", style: { marginTop: 10 },}, React.createElement('i', { style: { width: pct + '%' },} ))
-        , React.createElement('div', { className: "hint", style: { marginTop: 10 },}
-          , React.createElement('b', null, "云端识别"), "：识别率最高，需要密钥（翻译页 ⚙️ 里填），"  , React.createElement('b', null, "图片会上传到 OCR 服务商"  ), "。", React.createElement('br', null )
-          , React.createElement('b', null, "本地分块"), "：不联网、图片不出手机，但对纸质图纸照片识别率有限。"
+        , React.createElement('div', { className: "hint", style: { marginTop: 10 },}, "纸质图纸一张拍全图 → 字只有几像素高，任何本地引擎都读不准。"
+            , React.createElement('b', null, "正确做法：一张照片只拍一块"), "（标题栏、某一段、重量表），用下面的「分区拍摄」逐块识别，最后合并成一份报告。"
+        )
+      )
+
+      , React.createElement('div', { className: "card", style: { marginTop: 12, borderColor: 'var(--accent)' },}
+        , React.createElement('div', { className: "row between" ,}
+          , React.createElement('div', null
+            , React.createElement('strong', { style: { fontSize: 15 },}, "📐 分区拍摄（本地识别主力）" )
+            , React.createElement('div', { className: "small muted" , style: { marginTop: 2 },}, "一张只拍一块，逐块识别后合并成一份报告")
+          )
+          , React.createElement('span', { className: "tag ok" ,}, "不出手机")
+        )
+
+        , React.createElement('div', { className: "hint", style: { marginTop: 10 },}, "拍的时候让"
+          , React.createElement('b', null, "要读的文字占满画面"), "：标题栏一张、每个总段一张、重量表一张。字够大，本地引擎才读得准。"
+        )
+
+        , React.createElement('div', { className: "row wrap" , style: { marginTop: 12 },}
+          , React.createElement('button', { className: "btn primary grow"  , onClick: pickShot, disabled: busy,}
+            , busy ? React.createElement(React.Fragment, null, React.createElement('span', { className: "spin",} ), " " , status || '识别中') : (shots.length ? '＋ 再拍一块' : '📷 拍第一块')
+          )
+        )
+        , busy && pct > 0 && React.createElement('div', { className: "progress", style: { marginTop: 10 },}, React.createElement('i', { style: { width: pct + '%' },} ))
+
+        , shots.length > 0 && (
+          React.createElement(React.Fragment, null
+            , React.createElement('div', { className: "divider",} )
+            , React.createElement('div', { className: "small muted" , style: { marginBottom: 8 },}, "已拍 "
+               , shots.length, " 块，累计 "  , shots.reduce((a, b) => a + b.count, 0), " 条文字"
+              , shots.some(x => x.needRetake) && React.createElement('span', { style: { color: 'var(--warn)' },}, "　⚠ 打标的块字太小或质量低，删掉重拍会更准" )
+            )
+            , React.createElement('div', { className: "chips", style: { marginBottom: 10 },}
+              , shots.map((s, i) => (
+                React.createElement('span', { key: s.id, className: "chip", style: { paddingLeft: 6 },}
+                  , React.createElement('img', { src: s.thumb, alt: "", style: { width: 30, height: 22, objectFit: 'cover', borderRadius: 4, marginRight: 6 },} )
+                  , i + 1, ". " , s.count, "条", s.needRetake ? ' ⚠' : ''
+                  , React.createElement('span', { style: { marginLeft: 6, color: 'var(--danger)' },
+                    onClick: () => setShots(prev => prev.filter(x => x.id !== s.id)),}, "✕")
+                )
+              ))
+            )
+            , React.createElement('div', { className: "row wrap" ,}
+              , React.createElement('button', { className: "btn primary grow"  , onClick: buildFromShots,}, "合并生成报告")
+              , React.createElement('button', { className: "btn sm plain"  , onClick: () => setShots([]),}, "清空")
+            )
+          )
         )
       )
 
@@ -3403,7 +3479,7 @@ const MARK_COLOR = '#E11D48';
   );
 } exports.default = Drawing;
 
-}, map: {"../lib/ocr.js":"lib/ocr.js","../lib/translate.js":"lib/translate.js","../lib/dwgparse.js":"lib/dwgparse.js","../data/glossary.js":"data/glossary.js","../lib/report.js":"lib/report.js","../data/knowledge.js":"data/knowledge.js","../lib/store.js":"lib/store.js","../lib/cloudocr.js":"lib/cloudocr.js"} };
+}, map: {"../lib/ocr.js":"lib/ocr.js","../lib/translate.js":"lib/translate.js","../lib/dwgparse.js":"lib/dwgparse.js","../data/glossary.js":"data/glossary.js","../lib/report.js":"lib/report.js","../data/knowledge.js":"data/knowledge.js","../lib/store.js":"lib/store.js"} };
 __mods["lib/ocr.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 图纸文字识别（OCR）：用 tesseract.js，在本地 WebAssembly 里跑，图片不出手机
 const BASES = [
   'https://unpkg.com/tesseract.js@5.1.1',
@@ -4945,103 +5021,6 @@ __mods["lib/derive.js"] = { fn: function(module, exports, require){ var React = 
     findings
   };
 } exports.deriveAll = deriveAll;
-
-}, map: {} };
-__mods["lib/cloudocr.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 云端 OCR（OCR.space）：识别率远高于浏览器本地 tesseract
-// 注意：图片会上传到 api.ocr.space，涉密图纸请勿使用。
-
-const ENDPOINT = 'https://api.ocr.space/parse/image';
-
-function loadImage(src) {
-  return new Promise((res, rej) => {
-    const im = new Image();
-    im.onload = () => res(im);
-    im.onerror = () => rej(new Error('图片读取失败'));
-    im.src = src;
-  });
-}
-
-// 压到 1MB 以内（免费额度限制），同时尽量保留细节
-async function toUploadDataUrl(dataUrl, maxW) {
-  const im = await loadImage(dataUrl);
-  let W = im.naturalWidth, H = im.naturalHeight;
-  const cap = maxW || 2000;
-  if (W > cap) { H = Math.round(H * (cap / W)); W = cap; }
-  let quality = 0.9;
-  let out = null;
-  for (let i = 0; i < 4; i++) {
-    const c = document.createElement('canvas');
-    c.width = W; c.height = H;
-    const x = c.getContext('2d');
-    x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
-    x.imageSmoothingQuality = 'high';
-    x.drawImage(im, 0, 0, W, H);
-    out = c.toDataURL('image/jpeg', quality);
-    const bytes = Math.round(out.length * 0.75);
-    if (bytes < 950 * 1024) break;
-    quality -= 0.15;
-    if (quality < 0.5) { W = Math.round(W * 0.8); H = Math.round(H * 0.8); quality = 0.8; }
-  }
-  return { dataUrl: out, width: W, height: H, origW: im.naturalWidth, origH: im.naturalHeight };
-}
-
- async function cloudOcr(dataUrl, opts = {}) {
-  const apiKey = (opts.apiKey || '').trim();
-  if (!apiKey) throw new Error('还没填云端识别密钥');
-  const up = await toUploadDataUrl(dataUrl, opts.maxW || 2000);
-
-  const fd = new FormData();
-  fd.append('apikey', apiKey);
-  fd.append('language', opts.lang === 'chi_sim' ? 'chs' : 'eng');
-  fd.append('isOverlayRequired', 'true');
-  fd.append('scale', 'true');
-  fd.append('OCREngine', '2');
-  fd.append('detectOrientation', 'true');
-  fd.append('base64Image', up.dataUrl);
-
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 45000);
-  let json;
-  try {
-    const res = await fetch(ENDPOINT, { method: 'POST', body: fd, signal: ctl.signal });
-    json = await res.json();
-  } catch (e) {
-    throw new Error('联网失败，检查网络后重试');
-  } finally {
-    clearTimeout(timer);
-  }
-  if (json.IsErroredOnProcessing) {
-    const msg = Array.isArray(json.ErrorMessage) ? json.ErrorMessage.join('；') : (json.ErrorMessage || '识别失败');
-    throw new Error(String(msg).slice(0, 160));
-  }
-  const r0 = (json.ParsedResults && json.ParsedResults[0]) || {};
-  const overlay = r0.TextOverlay || {};
-  const k = up.origW / up.width;   // 上传图 → 原图
-
-  const units = [];
-  for (const line of (overlay.Lines || [])) {
-    const t = (line.LineText || '').replace(/\s+/g, ' ').trim();
-    if (!t) continue;
-    const words = line.Words || [];
-    let box = null;
-    if (words.length) {
-      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (const w of words) {
-        x0 = Math.min(x0, w.Left); y0 = Math.min(y0, w.Top);
-        x1 = Math.max(x1, w.Left + w.Width); y1 = Math.max(y1, w.Top + w.Height);
-      }
-      if (isFinite(x0)) box = { x0: x0 * k, y0: y0 * k, x1: x1 * k, y1: y1 * k };
-    }
-    units.push({ text: t, conf: 90, box });
-  }
-  if (!units.length) throw new Error('云端没识别出文字');
-  return {
-    units,
-    lines: units.map(u => u.text),
-    image: { width: up.origW, height: up.origH, origW: up.origW, origH: up.origH },
-    engine: 'cloud'
-  };
-} exports.cloudOcr = cloudOcr;
 
 }, map: {} };
 __mods["screens/Dict.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _react = require('react');

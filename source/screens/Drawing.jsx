@@ -6,7 +6,6 @@ import { findTerms } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
 import { LEVELS } from '../data/knowledge.js';
 import { copyText } from '../lib/store.js';
-import { cloudOcr } from '../lib/cloudocr.js';
 import { getSettings } from '../lib/translate.js';
 
 const VIEWS = [
@@ -58,6 +57,9 @@ export default function Drawing({ toast }) {
     feats: { fixed: false, sliding: false, head: false, cg: false, hydro: false, vacuum: false }
   });
   const [showEntry, setShowEntry] = useState(false);
+  const [shots, setShots] = useState([]);      // 分区拍摄：每次一张
+  const [shotMode, setShotMode] = useState(false);
+  const shotInputRef = useRef(null);
 
   const fileRef = useRef(null);
   const canvasRef = useRef(null);
@@ -366,26 +368,65 @@ export default function Drawing({ toast }) {
     }
   }
 
-  // 云端识别：识别率最高（图片会上传到 OCR 服务）
-  async function doCloudOcr() {
-    if (!img) { toast('先选一张图纸'); return; }
-    const key = (getSettings().ocrKey || '').trim();
-    if (!key) { toast('先到「翻译 → ⚙️」里填云端识别密钥'); return; }
-    setBusy(true); setItems([]); setOcred(null); setTransLines([]);
-    setStatus('云端识别中…'); setPct(30);
+  // ── 分区拍摄：一张只拍一块，原分辨率识别，累积成一份报告 ──
+  function pickShot() { if (shotInputRef.current) shotInputRef.current.click(); }
+
+  async function onShotFile(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    const dataUrl = await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.onerror = () => rej(new Error('读取失败'));
+      fr.readAsDataURL(f);
+    }).catch(() => null);
+    if (!dataUrl) { toast('图片读取失败'); return; }
+
+    setBusy(true); setStatus('识别这一块…'); setPct(30);
     try {
-      const res = await cloudOcr(img, { apiKey: key, lang });
-      setOcred({ lines: res.lines, words: res.units, lineBoxes: res.units, image: res.image, confidence: null });
-      setItems(annotate(res.units));
+      const res = await runOcr(dataUrl, {
+        lang, psm: 6, maxSide: 3600, sharpen: true, adaptive: false, deskew: true, rotate: 0,
+        onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
+      });
+      const src = (res.lineBoxes && res.lineBoxes.length ? res.lineBoxes : res.words || []);
+      // 判断这块字够不够大：取行高中位数（原图像素）
+      const heights = src.map(w => w.box ? (w.box.y1 - w.box.y0) : 0).filter(h => h > 0).sort((a, b) => a - b);
+      const medH = heights.length ? heights[Math.floor(heights.length / 2)] : 0;
+      const avgConf = src.length ? Math.round(src.reduce((a, w) => a + (w.conf || 0), 0) / src.length) : 0;
+      const units = src.map(w => ({ text: w.text, conf: w.conf, box: null }));
+      const good = units.filter(u => u.text && /[A-Za-z0-9\u4e00-\u9fff]/.test(u.text));
+      const tooSmall = medH > 0 && medH < 18;
+      const lowConf = good.length > 0 && avgConf < 62;
+      const needRetake = tooSmall || lowConf || good.length === 0;
+      setShots(prev => prev.concat([{
+        id: Date.now(), count: good.length, thumb: dataUrl, units: good,
+        medH: Math.round(medH), avgConf, needRetake
+      }]));
       setPct(100); setStatus('');
-      toast('云端识别到 ' + res.units.length + ' 行');
-      setView('report');
-    } catch (e) {
+      if (needRetake) {
+        toast(tooSmall ? '这块字太小（行高约 ' + Math.round(medH) + 'px），靠近重拍会更准' : (good.length ? '识别质量偏低，建议重拍这块' : '这块没读出字，靠近一点重拍'));
+      } else {
+        toast('这一块识别到 ' + good.length + ' 条（行高 ' + Math.round(medH) + 'px，均信 ' + avgConf + '%）');
+      }
+    } catch (err) {
       setStatus('');
-      toast(e.message || '云端识别失败');
+      toast(err.message || '识别失败');
     } finally {
       setBusy(false); setPct(0);
     }
+  }
+
+  // 把多张的结果合成一份报告
+  function buildFromShots() {
+    const all = [];
+    for (const s of shots) for (const u of s.units) all.push(u);
+    if (!all.length) { toast('还没有识别到内容'); return; }
+    setItems(annotate(all));
+    setOcred({ lines: all.map(u => u.text), words: all, lineBoxes: all, image: null, confidence: null });
+    setTransLines(all.map(u => ({ src: u.text, dst: '', terms: findTerms(u.text), state: 'shot' })));
+    setView('report');
+    toast('已合并 ' + shots.length + ' 张，共 ' + all.length + ' 条');
   }
 
   function pickFile() { if (fileRef.current) fileRef.current.click(); }
@@ -532,6 +573,7 @@ export default function Drawing({ toast }) {
       </div>
 
       <input ref={fileRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={onFile} />
+      <input ref={shotInputRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={onShotFile} />
 
       <div className="card" style={{ marginTop: 12 }}>
         {!img
@@ -575,12 +617,9 @@ export default function Drawing({ toast }) {
         </label>
 
         <div className="row wrap" style={{ marginTop: 12 }}>
-          <button className="btn primary grow" onClick={doCloudOcr} disabled={busy || !img}>
-            {busy ? <><span className="spin" /> {status || '处理中'}</> : '☁️ 云端识别（最准）'}
+          <button className="btn primary grow" onClick={() => doOcrTiles(3, 3)} disabled={busy || !img}>
+            {busy ? <><span className="spin" /> {status || '处理中'}</> : '分块识别整页'}
           </button>
-        </div>
-        <div className="row wrap" style={{ marginTop: 8 }}>
-          <button className="btn sm ghost grow" onClick={() => doOcrTiles(3, 3)} disabled={busy || !img}>本地分块识别</button>
         </div>
         <div className="row wrap" style={{ marginTop: 8 }}>
           <button className="btn sm ghost" onClick={() => doOcrTiles(2, 2)} disabled={busy || !img}>2×2 快</button>
@@ -589,9 +628,53 @@ export default function Drawing({ toast }) {
         </div>
         {busy && pct > 0 && <div className="progress" style={{ marginTop: 10 }}><i style={{ width: pct + '%' }} /></div>}
         <div className="hint" style={{ marginTop: 10 }}>
-          <b>云端识别</b>：识别率最高，需要密钥（翻译页 ⚙️ 里填），<b>图片会上传到 OCR 服务商</b>。<br />
-          <b>本地分块</b>：不联网、图片不出手机，但对纸质图纸照片识别率有限。
+          纸质图纸一张拍全图 → 字只有几像素高，任何本地引擎都读不准。<b>正确做法：一张照片只拍一块</b>（标题栏、某一段、重量表），用下面的「分区拍摄」逐块识别，最后合并成一份报告。
         </div>
+      </div>
+
+      <div className="card" style={{ marginTop: 12, borderColor: 'var(--accent)' }}>
+        <div className="row between">
+          <div>
+            <strong style={{ fontSize: 15 }}>📐 分区拍摄（本地识别主力）</strong>
+            <div className="small muted" style={{ marginTop: 2 }}>一张只拍一块，逐块识别后合并成一份报告</div>
+          </div>
+          <span className="tag ok">不出手机</span>
+        </div>
+
+        <div className="hint" style={{ marginTop: 10 }}>
+          拍的时候让<b>要读的文字占满画面</b>：标题栏一张、每个总段一张、重量表一张。字够大，本地引擎才读得准。
+        </div>
+
+        <div className="row wrap" style={{ marginTop: 12 }}>
+          <button className="btn primary grow" onClick={pickShot} disabled={busy}>
+            {busy ? <><span className="spin" /> {status || '识别中'}</> : (shots.length ? '＋ 再拍一块' : '📷 拍第一块')}
+          </button>
+        </div>
+        {busy && pct > 0 && <div className="progress" style={{ marginTop: 10 }}><i style={{ width: pct + '%' }} /></div>}
+
+        {shots.length > 0 && (
+          <>
+            <div className="divider" />
+            <div className="small muted" style={{ marginBottom: 8 }}>
+              已拍 {shots.length} 块，累计 {shots.reduce((a, b) => a + b.count, 0)} 条文字
+              {shots.some(x => x.needRetake) && <span style={{ color: 'var(--warn)' }}>　⚠ 打标的块字太小或质量低，删掉重拍会更准</span>}
+            </div>
+            <div className="chips" style={{ marginBottom: 10 }}>
+              {shots.map((s, i) => (
+                <span key={s.id} className="chip" style={{ paddingLeft: 6 }}>
+                  <img src={s.thumb} alt="" style={{ width: 30, height: 22, objectFit: 'cover', borderRadius: 4, marginRight: 6 }} />
+                  {i + 1}. {s.count}条{s.needRetake ? ' ⚠' : ''}
+                  <span style={{ marginLeft: 6, color: 'var(--danger)' }}
+                    onClick={() => setShots(prev => prev.filter(x => x.id !== s.id))}>✕</span>
+                </span>
+              ))}
+            </div>
+            <div className="row wrap">
+              <button className="btn primary grow" onClick={buildFromShots}>合并生成报告</button>
+              <button className="btn sm plain" onClick={() => setShots([])}>清空</button>
+            </div>
+          </>
+        )}
       </div>
 
       <div className="card" style={{ marginTop: 12 }}>
