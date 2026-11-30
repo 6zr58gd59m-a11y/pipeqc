@@ -31,6 +31,8 @@ function prep(items) {
 }
 
 const RE_COURSE = /^([ABC])\s?(\d{1,2})\b/;
+// 这些词出现时，A1/A2 之类是图号/详图号，不是筒节
+const NOT_COURSE = /DETAIL|SECTION|VIEW|FIG|详图|剖面|视图|\bA-A\b|SHEET|PAGE/i;
 const RE_BLOCK = /([ABC])\s*总段|BLOCK\s*([ABC])/i;
 const RE_RING = /(?:VR|VACUUM\s*RING|真空环)\s*[-–—:：]?\s*(\d{1,2})/i;
 const RE_WEIGHT = /(\d+(?:\.\d+)?)\s*(?:t|T|吨)\b/;
@@ -38,7 +40,7 @@ const RE_TOTAL = /\b(\d{4,6})\b/;
 
 function classifyItem(o) {
   const t = o.text;
-  const course = t.match(RE_COURSE);
+  const course = NOT_COURSE.test(t) ? null : t.match(RE_COURSE);
   const block = t.match(RE_BLOCK);
   const ring = t.match(RE_RING);
   const weight = t.match(RE_WEIGHT);
@@ -187,7 +189,8 @@ export function analyze(items) {
   // 5) 标题栏要素
   const allText = units.map(o => o.text).join('\n');
   const dwgNo = (allText.match(/[A-Z]{2,4}\d{3,}P\d{2,}/i) || [])[0] || null;
-  const rev = (allText.match(/\bREV[.:\s]*([A-Z0-9]{1,3})\b/i) || [])[1] || null;
+  const revM = allText.match(/\b(?:REV|REVISION|版本|版次)[.:\s]*([A-Z0-9]{1,3})\b/i);
+  const rev = revM ? revM[1] : null;
   const hasPage = /共\s*\d+\s*页|PAGE/i.test(allText);
   const hasScale = /\bSCALE\b|比例/i.test(allText);
   const tbMissing = [];
