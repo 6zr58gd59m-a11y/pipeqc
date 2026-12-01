@@ -2860,6 +2860,12 @@ const TARGETS = [
     }
   }
 
+  function discardRec() {
+    try { if (recResult && recResult.url) URL.revokeObjectURL(recResult.url); } catch (e) {}
+    setRecResult(null); setMarks([]); setElapsed(0);
+    toast('已删除');
+  }
+
   async function exportAudio() {
     if (!recResult) return;
     const ext = /mp4|aac/.test(recResult.type) ? 'm4a' : 'webm';
@@ -2955,6 +2961,7 @@ const TARGETS = [
             , React.createElement('div', { className: "row wrap" , style: { marginTop: 10 },}
               , React.createElement('button', { className: "btn sm ghost"  , onClick: copyMarks,}, "复制打点清单")
               , recResult && React.createElement('button', { className: "btn sm primary"  , onClick: exportAudio,}, "导出音频")
+              , recResult && React.createElement('button', { className: "btn sm plain"  , onClick: discardRec,}, "删除")
             )
           )
         )
@@ -6137,6 +6144,15 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
     }
   }
 
+  function discard() {
+    try { if (result && result.url) URL.revokeObjectURL(result.url); } catch (e) {}
+    try { if (clean && clean.url) URL.revokeObjectURL(clean.url); } catch (e) {}
+    blobRef.current = null;
+    setResult(null); setClean(null); setMarks([]); setElapsed(0);
+    _diagjs.dlog.call(void 0, 'site.discard', '已删除本次录音');
+    toast('已删除');
+  }
+
   async function denoise() {
     if (!blobRef.current) return;
     setDnBusy(true); setDnStatus('准备…'); setDnPct(2);
@@ -6218,7 +6234,10 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
                 , _recorderjs.fmtTime.call(void 0, result.duration), " · "  , (result.size / 1048576).toFixed(1), "MB"
               )
             )
-            , React.createElement('a', { className: "btn sm primary"  , href: result.url, download: result.name,}, "存到文件")
+            , React.createElement('div', { className: "row",}
+              , React.createElement('a', { className: "btn sm primary"  , href: result.url, download: result.name,}, "存到文件")
+              , React.createElement('button', { className: "btn sm danger"  , style: { marginLeft: 8 }, onClick: discard,}, "删除")
+            )
           )
           , React.createElement('div', { className: "small muted" , style: { marginTop: 12 },}, "原始录音（保留，便于对比）")
           , React.createElement('audio', { controls: true, src: result.url, style: { width: '100%', marginTop: 6 },} )
@@ -6246,11 +6265,14 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
           , React.createElement('div', { className: "hint", style: { marginTop: 10 },}, "降噪在手机本地完成（模型 4.7MB，首次要下载），音频不上传。要转文字稿，把降噪版发给我。"
 
           )
-          , marks.length > 0 && (
-            React.createElement('button', { className: "btn sm ghost"  , style: { marginTop: 10 },
-              onClick: () => _storejs.copyText.call(void 0, _recorderjs.marksToText.call(void 0, marks, '现场记录')).then(ok => toast(ok ? '打点清单已复制' : '复制失败')),}, "复制打点清单"
+          , React.createElement('div', { className: "row wrap" , style: { marginTop: 10 },}
+            , marks.length > 0 && (
+              React.createElement('button', { className: "btn sm ghost"  ,
+                onClick: () => _storejs.copyText.call(void 0, _recorderjs.marksToText.call(void 0, marks, '现场记录')).then(ok => toast(ok ? '打点清单已复制' : '复制失败')),}, "复制打点清单"
 
+              )
             )
+            , React.createElement('button', { className: "btn sm plain"  , onClick: discard,}, "删除这段录音")
           )
         )
       )

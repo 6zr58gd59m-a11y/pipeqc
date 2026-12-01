@@ -91,6 +91,15 @@ export default function Site({ toast }) {
     }
   }
 
+  function discard() {
+    try { if (result && result.url) URL.revokeObjectURL(result.url); } catch (e) {}
+    try { if (clean && clean.url) URL.revokeObjectURL(clean.url); } catch (e) {}
+    blobRef.current = null;
+    setResult(null); setClean(null); setMarks([]); setElapsed(0);
+    dlog('site.discard', '已删除本次录音');
+    toast('已删除');
+  }
+
   async function denoise() {
     if (!blobRef.current) return;
     setDnBusy(true); setDnStatus('准备…'); setDnPct(2);
@@ -172,7 +181,10 @@ export default function Site({ toast }) {
                 {fmtTime(result.duration)} · {(result.size / 1048576).toFixed(1)}MB
               </div>
             </div>
-            <a className="btn sm primary" href={result.url} download={result.name}>存到文件</a>
+            <div className="row">
+              <a className="btn sm primary" href={result.url} download={result.name}>存到文件</a>
+              <button className="btn sm danger" style={{ marginLeft: 8 }} onClick={discard}>删除</button>
+            </div>
           </div>
           <div className="small muted" style={{ marginTop: 12 }}>原始录音（保留，便于对比）</div>
           <audio controls src={result.url} style={{ width: '100%', marginTop: 6 }} />
@@ -200,12 +212,15 @@ export default function Site({ toast }) {
           <div className="hint" style={{ marginTop: 10 }}>
             降噪在手机本地完成（模型 4.7MB，首次要下载），音频不上传。要转文字稿，把降噪版发给我。
           </div>
-          {marks.length > 0 && (
-            <button className="btn sm ghost" style={{ marginTop: 10 }}
-              onClick={() => copyText(marksToText(marks, '现场记录')).then(ok => toast(ok ? '打点清单已复制' : '复制失败'))}>
-              复制打点清单
-            </button>
-          )}
+          <div className="row wrap" style={{ marginTop: 10 }}>
+            {marks.length > 0 && (
+              <button className="btn sm ghost"
+                onClick={() => copyText(marksToText(marks, '现场记录')).then(ok => toast(ok ? '打点清单已复制' : '复制失败'))}>
+                复制打点清单
+              </button>
+            )}
+            <button className="btn sm plain" onClick={discard}>删除这段录音</button>
+          </div>
         </div>
       )}
 

@@ -118,6 +118,12 @@ export default function Minutes({ toast }) {
     }
   }
 
+  function discardRec() {
+    try { if (recResult && recResult.url) URL.revokeObjectURL(recResult.url); } catch (e) {}
+    setRecResult(null); setMarks([]); setElapsed(0);
+    toast('已删除');
+  }
+
   async function exportAudio() {
     if (!recResult) return;
     const ext = /mp4|aac/.test(recResult.type) ? 'm4a' : 'webm';
@@ -213,6 +219,7 @@ export default function Minutes({ toast }) {
             <div className="row wrap" style={{ marginTop: 10 }}>
               <button className="btn sm ghost" onClick={copyMarks}>复制打点清单</button>
               {recResult && <button className="btn sm primary" onClick={exportAudio}>导出音频</button>}
+              {recResult && <button className="btn sm plain" onClick={discardRec}>删除</button>}
             </div>
           </>
         )}
