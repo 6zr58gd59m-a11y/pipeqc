@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { SiteRecorder, fmtTime, marksToText } from '../lib/recorder.js';
 import { copyText } from '../lib/store.js';
 import { denoiseBlob } from '../lib/denoise.js';
+import { dlog } from '../lib/diag.js';
 
 const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口', '其他'];
 
@@ -99,8 +100,10 @@ export default function Site({ toast }) {
         onProgress: p => setDnPct(Math.round(p * 100))
       });
       setClean(r);
+      dlog('denoise.ok', { before: r.before.toFixed(4), after: r.after.toFixed(4), gain: r.gain.toFixed(2) });
       toast('降噪完成，可以对比试听');
     } catch (e) {
+      dlog('denoise.fail', String(e && e.message || e));
       toast(e.message || '降噪失败');
     } finally {
       setDnBusy(false); setDnStatus(''); setDnPct(0);
@@ -205,6 +208,16 @@ export default function Site({ toast }) {
           )}
         </div>
       )}
+
+      <div className="card" style={{ marginTop: 12 }}>
+        <div className="row between" style={{ alignItems: 'center' }}>
+          <div>
+            <strong style={{ fontSize: 15 }}>遇到问题？</strong>
+            <div className="small muted" style={{ marginTop: 2 }}>导出诊断日志，发给阿默就能定位</div>
+          </div>
+          <button className="btn sm ghost" onClick={() => { location.href = location.pathname + '?diag=1'; }}>诊断日志</button>
+        </div>
+      </div>
 
       <div className="card" style={{ marginTop: 12 }}>
         <strong style={{ fontSize: 15 }}>现场使用的三条硬提醒</strong>

@@ -8,6 +8,7 @@ import { useDictation } from '../lib/speech.js';
 import MicButton from '../components/Mic.jsx';
 import { PHRASE_GROUPS } from '../data/phrases.js';
 import { translateFile, rebuildOverlay } from '../lib/imgtrans.js';
+import { dlog } from '../lib/diag.js';
 import { translateLines } from '../lib/translate.js';
 
 const QUICK = [
@@ -82,9 +83,11 @@ export default function Translate({ toast }) {
       setOverlay(r.overlay || null);
       setImgStatus('');
       const n = (r.rows || []).filter(x => x.dst).length;
+      dlog('imgtrans.ok', { mode: r.mode, rows: (r.rows || []).length, translated: n });
       toast(n ? '图片翻译完成：' + n + ' 处' : '没识别到可翻译的文字');
     } catch (err) {
       setImgStatus('');
+      dlog('imgtrans.fail', String(err && err.message || err));
       toast(err.message || '图片翻译失败');
     } finally {
       setImgBusy(false); setImgPct(0);

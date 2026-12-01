@@ -8,6 +8,7 @@ import { LEVELS } from '../data/knowledge.js';
 import { copyText } from '../lib/store.js';
 import { readPdf } from '../lib/pdfin.js';
 import { runPpOcr } from '../lib/ppocr.js';
+import { dlog } from '../lib/diag.js';
 
 const VIEWS = [
   { id: 'img', label: '看图' },
@@ -535,6 +536,7 @@ export default function Drawing({ toast }) {
     try {
       const buf = await file.arrayBuffer();
       const res = await readPdf(buf, { targetW: 3000 });
+      dlog('pdf.read', { mode: res.mode, pages: res.numPages, size: res.width ? res.width + 'x' + res.height : null });
       setPct(60);
       if (res.mode === 'text') {
         const thumb = document.createElement('canvas');
@@ -557,6 +559,7 @@ export default function Drawing({ toast }) {
       }
     } catch (err) {
       setStatus('');
+      dlog('pdf.fail', String(err && err.message || err));
       toast(err.message || 'PDF 读取失败');
     } finally {
       setBusy(false); setPct(0);
@@ -601,6 +604,7 @@ export default function Drawing({ toast }) {
       setOcred({ lines: units.map(u => u.text), words: units, lineBoxes: units, image: { width: im.naturalWidth, height: im.naturalHeight, origW: im.naturalWidth, origH: im.naturalHeight }, confidence: null });
       setItems(annotate(units));
       setStatus(''); setPct(100);
+      dlog('ppocr.ok', { items: units.length, trusted: units.filter(u => u.conf >= 55).length });
       toast(units.length ? '深度学习识别到 ' + units.length + ' 条文字' : '没识别出文字');
       if (units.length) {
         setView('report');
@@ -611,6 +615,7 @@ export default function Drawing({ toast }) {
       }
     } catch (e) {
       setStatus('');
+      dlog('ppocr.fail', String(e && e.message || e));
       toast(e.message || '深度学习识别失败');
     } finally {
       setBusy(false); setPct(0);

@@ -562,6 +562,8 @@ var _Minutesjsx = require('./screens/Minutes.jsx'); var _Minutesjsx2 = _interopR
 var _Drawingjsx = require('./screens/Drawing.jsx'); var _Drawingjsx2 = _interopRequireDefault(_Drawingjsx);
 var _Dictjsx = require('./screens/Dict.jsx'); var _Dictjsx2 = _interopRequireDefault(_Dictjsx);
 var _Sitejsx = require('./screens/Site.jsx'); var _Sitejsx2 = _interopRequireDefault(_Sitejsx);
+var _Diagjsx = require('./screens/Diag.jsx'); var _Diagjsx2 = _interopRequireDefault(_Diagjsx);
+var _diagjs = require('./lib/diag.js');
 
 const TABS = [
   { id: 'trans', label: '翻译', icon: '⇄' },
@@ -573,6 +575,8 @@ const TABS = [
 
  function App() {
   const [tab, setTab] = _react.useState.call(void 0, 'trans');
+  const [diagOpen, setDiagOpen] = _react.useState.call(void 0, () => /(^|[?&])diag(=1)?($|&)/.test(location.search));
+  _react.useEffect.call(void 0, () => { _diagjs.installDiag.call(void 0, ); }, []);
   const [toastMsg, setToastMsg] = _react.useState.call(void 0, null);
 
   _react.useEffect.call(void 0, () => {
@@ -583,6 +587,14 @@ const TABS = [
 
   function toast(msg) {
     setToastMsg({ msg: String(msg), id: Date.now() + Math.random() });
+  }
+
+  if (diagOpen) {
+    return (
+      React.createElement('div', { className: "app",}
+        , React.createElement('div', { className: "screens",}, React.createElement(_Diagjsx2.default, { toast: toast,} ))
+      )
+    );
   }
 
   return (
@@ -607,7 +619,7 @@ const TABS = [
   );
 } exports.default = App;
 
-}, map: {"./style.css":"style.css","./screens/Translate.jsx":"screens/Translate.jsx","./screens/Minutes.jsx":"screens/Minutes.jsx","./screens/Drawing.jsx":"screens/Drawing.jsx","./screens/Dict.jsx":"screens/Dict.jsx","./screens/Site.jsx":"screens/Site.jsx"} };
+}, map: {"./style.css":"style.css","./screens/Translate.jsx":"screens/Translate.jsx","./screens/Minutes.jsx":"screens/Minutes.jsx","./screens/Drawing.jsx":"screens/Drawing.jsx","./screens/Dict.jsx":"screens/Dict.jsx","./screens/Site.jsx":"screens/Site.jsx","./screens/Diag.jsx":"screens/Diag.jsx","./lib/diag.js":"lib/diag.js"} };
 __mods["style.css"] = { fn: function(module, exports, require){ var React = window.React; module.exports = {};
 }, map: {} };
 __mods["screens/Translate.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true}); function _interopRequireDefault(obj) { return obj && obj.__esModule ? obj : { default: obj }; }var _react = require('react');
@@ -620,6 +632,7 @@ var _speechjs = require('../lib/speech.js');
 var _Micjsx = require('../components/Mic.jsx'); var _Micjsx2 = _interopRequireDefault(_Micjsx);
 var _phrasesjs = require('../data/phrases.js');
 var _imgtransjs = require('../lib/imgtrans.js');
+var _diagjs = require('../lib/diag.js');
 
 
 const QUICK = [
@@ -694,9 +707,11 @@ const QUICK = [
       setOverlay(r.overlay || null);
       setImgStatus('');
       const n = (r.rows || []).filter(x => x.dst).length;
+      _diagjs.dlog.call(void 0, 'imgtrans.ok', { mode: r.mode, rows: (r.rows || []).length, translated: n });
       toast(n ? '图片翻译完成：' + n + ' 处' : '没识别到可翻译的文字');
     } catch (err) {
       setImgStatus('');
+      _diagjs.dlog.call(void 0, 'imgtrans.fail', String(err && err.message || err));
       toast(err.message || '图片翻译失败');
     } finally {
       setImgBusy(false); setImgPct(0);
@@ -1023,7 +1038,7 @@ function SettingsSheet({ onClose, toast }) {
   );
 }
 
-}, map: {"../lib/translate.js":"lib/translate.js","../lib/store.js":"lib/store.js","../lib/speech.js":"lib/speech.js","../components/Mic.jsx":"components/Mic.jsx","../data/phrases.js":"data/phrases.js","../lib/imgtrans.js":"lib/imgtrans.js"} };
+}, map: {"../lib/translate.js":"lib/translate.js","../lib/store.js":"lib/store.js","../lib/speech.js":"lib/speech.js","../components/Mic.jsx":"components/Mic.jsx","../data/phrases.js":"data/phrases.js","../lib/imgtrans.js":"lib/imgtrans.js","../lib/diag.js":"lib/diag.js"} };
 __mods["lib/translate.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _storejs = require('./store.js');
 var _glossaryjs = require('../data/glossary.js');
 
@@ -2640,6 +2655,91 @@ async function loadPdfJs() {
 } exports.readPdf = readPdf;
 
 }, map: {} };
+__mods["lib/diag.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 诊断日志：把错误、关键操作、环境信息留在本地，可一键导出给我看
+const KEY = 'pipeqc.diag.v1';
+const MAX = 400;
+let buf = null;
+let installed = false;
+
+function load() {
+  if (buf) return buf;
+  try { buf = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { buf = []; }
+  if (!Array.isArray(buf)) buf = [];
+  return buf;
+}
+
+function persist() {
+  try {
+    if (buf.length > MAX) buf = buf.slice(-MAX);
+    localStorage.setItem(KEY, JSON.stringify(buf));
+  } catch (e) { /* 配额满就放弃持久化 */ }
+}
+
+ function dlog(tag, data) {
+  const b = load();
+  let extra = '';
+  if (data !== undefined) {
+    try { extra = typeof data === 'string' ? data : JSON.stringify(data); } catch (e) { extra = String(data); }
+    if (extra && extra.length > 600) extra = extra.slice(0, 600) + '…';
+  }
+  b.push({ t: Date.now(), tag, msg: extra });
+  persist();
+} exports.dlog = dlog;
+
+ function installDiag() {
+  if (installed) return;
+  installed = true;
+  load();
+
+  const origErr = console.error.bind(console);
+  console.error = (...a) => { dlog('console.error', a.map(x => String(x && x.stack || x)).join(' ')); origErr(...a); };
+  const origWarn = console.warn.bind(console);
+  console.warn = (...a) => { dlog('console.warn', a.map(x => String(x)).join(' ')); origWarn(...a); };
+
+  window.addEventListener('error', e => {
+    dlog('window.error', (e.message || '') + ' @' + (e.filename || '').split('/').pop() + ':' + e.lineno);
+  });
+  window.addEventListener('unhandledrejection', e => {
+    const r = e && e.reason;
+    let msg;
+    if (r == null) msg = '(空 rejection)';
+    else if (typeof r === 'string') msg = r;
+    else msg = String(r.stack || r.message || r);
+    dlog('unhandledrejection', msg || '(无信息)');
+  });
+  dlog('app.start', { ua: navigator.userAgent, screen: screen.width + 'x' + screen.height, dpr: devicePixelRatio, online: navigator.onLine });
+} exports.installDiag = installDiag;
+
+ function diagText() {
+  const b = load();
+  const head = [
+    '管系翻译官 诊断日志',
+    '时间：' + new Date().toLocaleString('zh-CN'),
+    'UA：' + navigator.userAgent,
+    '屏幕：' + screen.width + 'x' + screen.height + ' @' + devicePixelRatio + 'x',
+    '在线：' + navigator.onLine,
+    '存储：' + (localStorage.length) + ' 项',
+    '记录：' + b.length + ' 条',
+    ''
+  ].join('\n');
+  const body = b.map(x => {
+    const d = new Date(x.t);
+    const ts = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + ':' + String(d.getSeconds()).padStart(2, '0');
+    return ts + ' [' + x.tag + '] ' + x.msg;
+  }).join('\n');
+  return head + '\n' + body;
+} exports.diagText = diagText;
+
+ function clearDiag() {
+  buf = [];
+  persist();
+} exports.clearDiag = clearDiag;
+
+ function diagCount() {
+  return load().length;
+} exports.diagCount = diagCount;
+
+}, map: {} };
 __mods["screens/Minutes.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true}); function _interopRequireDefault(obj) { return obj && obj.__esModule ? obj : { default: obj }; }var _react = require('react');
 var _speechjs = require('../lib/speech.js');
 var _Micjsx = require('../components/Mic.jsx'); var _Micjsx2 = _interopRequireDefault(_Micjsx);
@@ -3403,6 +3503,7 @@ var _knowledgejs = require('../data/knowledge.js');
 var _storejs = require('../lib/store.js');
 var _pdfinjs = require('../lib/pdfin.js');
 var _ppocrjs = require('../lib/ppocr.js');
+var _diagjs = require('../lib/diag.js');
 
 const VIEWS = [
   { id: 'img', label: '看图' },
@@ -3930,6 +4031,7 @@ const MARK_COLOR = '#E11D48';
     try {
       const buf = await file.arrayBuffer();
       const res = await _pdfinjs.readPdf.call(void 0, buf, { targetW: 3000 });
+      _diagjs.dlog.call(void 0, 'pdf.read', { mode: res.mode, pages: res.numPages, size: res.width ? res.width + 'x' + res.height : null });
       setPct(60);
       if (res.mode === 'text') {
         const thumb = document.createElement('canvas');
@@ -3952,6 +4054,7 @@ const MARK_COLOR = '#E11D48';
       }
     } catch (err) {
       setStatus('');
+      _diagjs.dlog.call(void 0, 'pdf.fail', String(err && err.message || err));
       toast(err.message || 'PDF 读取失败');
     } finally {
       setBusy(false); setPct(0);
@@ -3996,6 +4099,7 @@ const MARK_COLOR = '#E11D48';
       setOcred({ lines: units.map(u => u.text), words: units, lineBoxes: units, image: { width: im.naturalWidth, height: im.naturalHeight, origW: im.naturalWidth, origH: im.naturalHeight }, confidence: null });
       setItems(_dwgparsejs.annotate.call(void 0, units));
       setStatus(''); setPct(100);
+      _diagjs.dlog.call(void 0, 'ppocr.ok', { items: units.length, trusted: units.filter(u => u.conf >= 55).length });
       toast(units.length ? '深度学习识别到 ' + units.length + ' 条文字' : '没识别出文字');
       if (units.length) {
         setView('report');
@@ -4006,6 +4110,7 @@ const MARK_COLOR = '#E11D48';
       }
     } catch (e) {
       setStatus('');
+      _diagjs.dlog.call(void 0, 'ppocr.fail', String(e && e.message || e));
       toast(e.message || '深度学习识别失败');
     } finally {
       setBusy(false); setPct(0);
@@ -4779,7 +4884,7 @@ const MARK_COLOR = '#E11D48';
   );
 } exports.default = Drawing;
 
-}, map: {"../lib/ocr.js":"lib/ocr.js","../lib/translate.js":"lib/translate.js","../lib/dwgparse.js":"lib/dwgparse.js","../data/glossary.js":"data/glossary.js","../lib/report.js":"lib/report.js","../data/knowledge.js":"data/knowledge.js","../lib/store.js":"lib/store.js","../lib/pdfin.js":"lib/pdfin.js","../lib/ppocr.js":"lib/ppocr.js"} };
+}, map: {"../lib/ocr.js":"lib/ocr.js","../lib/translate.js":"lib/translate.js","../lib/dwgparse.js":"lib/dwgparse.js","../data/glossary.js":"data/glossary.js","../lib/report.js":"lib/report.js","../data/knowledge.js":"data/knowledge.js","../lib/store.js":"lib/store.js","../lib/pdfin.js":"lib/pdfin.js","../lib/ppocr.js":"lib/ppocr.js","../lib/diag.js":"lib/diag.js"} };
 __mods["lib/ocr.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _docscanjs = require('./docscan.js');
 
 // 图纸文字识别（OCR）：用 tesseract.js，在本地 WebAssembly 里跑，图片不出手机
@@ -6890,6 +6995,7 @@ __mods["screens/Site.jsx"] = { fn: function(module, exports, require){ var React
 var _recorderjs = require('../lib/recorder.js');
 var _storejs = require('../lib/store.js');
 var _denoisejs = require('../lib/denoise.js');
+var _diagjs = require('../lib/diag.js');
 
 const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口', '其他'];
 
@@ -6987,8 +7093,10 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
         onProgress: p => setDnPct(Math.round(p * 100))
       });
       setClean(r);
+      _diagjs.dlog.call(void 0, 'denoise.ok', { before: r.before.toFixed(4), after: r.after.toFixed(4), gain: r.gain.toFixed(2) });
       toast('降噪完成，可以对比试听');
     } catch (e) {
+      _diagjs.dlog.call(void 0, 'denoise.fail', String(e && e.message || e));
       toast(e.message || '降噪失败');
     } finally {
       setDnBusy(false); setDnStatus(''); setDnPct(0);
@@ -7095,6 +7203,16 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
       )
 
       , React.createElement('div', { className: "card", style: { marginTop: 12 },}
+        , React.createElement('div', { className: "row between" , style: { alignItems: 'center' },}
+          , React.createElement('div', null
+            , React.createElement('strong', { style: { fontSize: 15 },}, "遇到问题？")
+            , React.createElement('div', { className: "small muted" , style: { marginTop: 2 },}, "导出诊断日志，发给阿默就能定位")
+          )
+          , React.createElement('button', { className: "btn sm ghost"  , onClick: () => { location.href = location.pathname + '?diag=1'; },}, "诊断日志")
+        )
+      )
+
+      , React.createElement('div', { className: "card", style: { marginTop: 12 },}
         , React.createElement('strong', { style: { fontSize: 15 },}, "现场使用的三条硬提醒")
         , React.createElement('div', { className: "small", style: { marginTop: 8, lineHeight: 1.8 },}, "1. "
            , React.createElement('strong', null, "不要锁屏、不要切到别的 App" ), "——iOS 会让网页录音直接中断（系统限制，绕不过）。" , React.createElement('br', null ), "2. 手机放在"
@@ -7106,7 +7224,7 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
   );
 } exports.default = Site;
 
-}, map: {"../lib/recorder.js":"lib/recorder.js","../lib/store.js":"lib/store.js","../lib/denoise.js":"lib/denoise.js"} };
+}, map: {"../lib/recorder.js":"lib/recorder.js","../lib/store.js":"lib/store.js","../lib/denoise.js":"lib/denoise.js","../lib/diag.js":"lib/diag.js"} };
 __mods["lib/denoise.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 现场录音降噪：RNNoise（神经网络语音降噪）跑在手机本地，不上传
 const RN_URLS = [
   'https://fastly.jsdelivr.net/npm/@shiguredo/rnnoise-wasm@2025.1.5/dist/rnnoise.js',
@@ -7231,6 +7349,57 @@ function rms(samples) {
 } exports.denoiseBlob = denoiseBlob;
 
 }, map: {} };
+__mods["screens/Diag.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _react = require('react');
+var _diagjs = require('../lib/diag.js');
+var _storejs = require('../lib/store.js');
+
+ function Diag({ toast }) {
+  const [text, setText] = _react.useState.call(void 0, '');
+  const [tick, setTick] = _react.useState.call(void 0, 0);
+  // 挂载后再取，保证能拿到 installDiag 写入的环境信息
+  _react.useEffect.call(void 0, () => { const id = setTimeout(() => setText(_diagjs.diagText.call(void 0, )), 60); return () => clearTimeout(id); }, []);
+
+  async function copy() {
+    const ok = await _storejs.copyText.call(void 0, text);
+    toast(ok ? '日志已复制，粘贴给阿默' : '复制失败');
+  }
+
+  function save() {
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'pipeqc-诊断-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '') + '.txt';
+    document.body.appendChild(a); a.click(); a.remove();
+    toast('已导出，到「文件」App 里找');
+  }
+
+  return (
+    React.createElement('div', { className: "screen", style: { paddingBottom: 120 },}
+      , React.createElement('div', { className: "screen-head",}
+        , React.createElement('h1', null, "诊断日志")
+        , React.createElement('div', { className: "sub muted" ,}, "出错时把这个发给阿默，能直接定位问题")
+      )
+
+      , React.createElement('div', { className: "row wrap" , style: { marginTop: 12 },}
+        , React.createElement('button', { className: "btn sm primary"  , onClick: copy,}, "复制日志")
+        , React.createElement('button', { className: "btn sm ghost"  , onClick: save,}, "导出文件")
+        , React.createElement('button', { className: "btn sm plain"  , onClick: () => { setText(_diagjs.diagText.call(void 0, )); setTick(tick + 1); toast('已刷新'); },}, "刷新")
+        , React.createElement('button', { className: "btn sm plain"  , onClick: () => { _diagjs.clearDiag.call(void 0, ); setText(_diagjs.diagText.call(void 0, )); toast('已清空'); },}, "清空")
+      )
+
+      , React.createElement('div', { className: "card", style: { marginTop: 12 },}
+        , React.createElement('div', { className: "small muted" , style: { marginBottom: 6 },}, _diagjs.diagCount.call(void 0, ), " 条记录" )
+        , React.createElement('pre', { className: "mono", style: { fontSize: 11, lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: 0 },}
+, text
+        )
+      )
+
+      , React.createElement('button', { className: "btn block" , style: { marginTop: 12 }, onClick: () => { location.href = location.pathname; },}, "返回 App" )
+    )
+  );
+} exports.default = Diag;
+
+}, map: {"../lib/diag.js":"lib/diag.js","../lib/store.js":"lib/store.js"} };
 var __App = __require("App.jsx").default;
 window.ReactDOM.createRoot(document.getElementById("root")).render(window.React.createElement(__App));
   }catch(e){

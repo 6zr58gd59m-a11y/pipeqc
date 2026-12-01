@@ -5,6 +5,8 @@ import Minutes from './screens/Minutes.jsx';
 import Drawing from './screens/Drawing.jsx';
 import Dict from './screens/Dict.jsx';
 import Site from './screens/Site.jsx';
+import Diag from './screens/Diag.jsx';
+import { installDiag, dlog } from './lib/diag.js';
 
 const TABS = [
   { id: 'trans', label: '翻译', icon: '⇄' },
@@ -16,6 +18,8 @@ const TABS = [
 
 export default function App() {
   const [tab, setTab] = useState('trans');
+  const [diagOpen, setDiagOpen] = useState(() => /(^|[?&])diag(=1)?($|&)/.test(location.search));
+  useEffect(() => { installDiag(); }, []);
   const [toastMsg, setToastMsg] = useState(null);
 
   useEffect(() => {
@@ -26,6 +30,14 @@ export default function App() {
 
   function toast(msg) {
     setToastMsg({ msg: String(msg), id: Date.now() + Math.random() });
+  }
+
+  if (diagOpen) {
+    return (
+      <div className="app">
+        <div className="screens"><Diag toast={toast} /></div>
+      </div>
+    );
   }
 
   return (
