@@ -6889,6 +6889,7 @@ var _storejs = require('../lib/store.js');
 __mods["screens/Site.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _react = require('react');
 var _recorderjs = require('../lib/recorder.js');
 var _storejs = require('../lib/store.js');
+var _denoisejs = require('../lib/denoise.js');
 
 const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口', '其他'];
 
@@ -6900,6 +6901,11 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
   const [level, setLevel] = _react.useState.call(void 0, 0);
   const [result, setResult] = _react.useState.call(void 0, null);
   const [tag, setTag] = _react.useState.call(void 0, '问题');
+  const [dnBusy, setDnBusy] = _react.useState.call(void 0, false);
+  const [dnStatus, setDnStatus] = _react.useState.call(void 0, '');
+  const [dnPct, setDnPct] = _react.useState.call(void 0, 0);
+  const [clean, setClean] = _react.useState.call(void 0, null);
+  const blobRef = _react.useRef.call(void 0, null);
   const meterRef = _react.useRef.call(void 0, null);
   const rafRef = _react.useRef.call(void 0, 0);
 
@@ -6965,8 +6971,27 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
     if (res && res.blob) {
       const ext = /mp4|aac/.test(res.type) ? 'm4a' : 'webm';
       const name = '现场录音-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '') + '.' + ext;
+      blobRef.current = res.blob;
+      setClean(null);
       setResult({ url: URL.createObjectURL(res.blob), name, size: res.blob.size, duration: res.duration });
       toast('录音完成 ' + _recorderjs.fmtTime.call(void 0, res.duration));
+    }
+  }
+
+  async function denoise() {
+    if (!blobRef.current) return;
+    setDnBusy(true); setDnStatus('准备…'); setDnPct(2);
+    try {
+      const r = await _denoisejs.denoiseBlob.call(void 0, blobRef.current, {
+        onStatus: m => setDnStatus(m),
+        onProgress: p => setDnPct(Math.round(p * 100))
+      });
+      setClean(r);
+      toast('降噪完成，可以对比试听');
+    } catch (e) {
+      toast(e.message || '降噪失败');
+    } finally {
+      setDnBusy(false); setDnStatus(''); setDnPct(0);
     }
   }
 
@@ -7034,9 +7059,31 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
             )
             , React.createElement('a', { className: "btn sm primary"  , href: result.url, download: result.name,}, "存到文件")
           )
-          , React.createElement('audio', { controls: true, src: result.url, style: { width: '100%', marginTop: 10 },} )
-          , React.createElement('div', { className: "hint", style: { marginTop: 10 },}, "存到「文件」后，把它发给我，我这边做"
-            , React.createElement('strong', null, "神经网络降噪（arnndn）+ 高通滤波 + 响度归一"   ), "，再转成文字。这比在手机上调均衡器有效得多。"
+          , React.createElement('div', { className: "small muted" , style: { marginTop: 12 },}, "原始录音（保留，便于对比）")
+          , React.createElement('audio', { controls: true, src: result.url, style: { width: '100%', marginTop: 6 },} )
+
+          , React.createElement('div', { className: "row wrap" , style: { marginTop: 10 },}
+            , React.createElement('button', { className: "btn sm primary"  , onClick: denoise, disabled: dnBusy,}
+              , dnBusy ? React.createElement(React.Fragment, null, React.createElement('span', { className: "spin",} ), " " , dnStatus || '降噪中') : '🧠 神经网络降噪'
+            )
+          )
+          , dnBusy && dnPct > 0 && React.createElement('div', { className: "progress", style: { marginTop: 8 },}, React.createElement('i', { style: { width: dnPct + '%' },} ))
+
+          , clean && (
+            React.createElement('div', { style: { marginTop: 12 },}
+              , React.createElement('div', { className: "small muted" ,}, "降噪后（RNNoise + 高通 + 响度归一）"    )
+              , React.createElement('audio', { controls: true, src: clean.url, style: { width: '100%', marginTop: 6 },} )
+              , React.createElement('div', { className: "row wrap" , style: { marginTop: 8 },}
+                , React.createElement('a', { className: "btn sm primary"  , href: clean.url, download: (result.name || 'record').replace(/\.\w+$/, '') + '-降噪.wav',}, "存降噪版")
+                , React.createElement('span', { className: "small muted" , style: { alignSelf: 'center' },}, "增益 "
+                   , clean.gain.toFixed(1), "× · 底噪 "   , (clean.before * 100).toFixed(1), "% → "  , (clean.after * 100).toFixed(1), "%"
+                )
+              )
+            )
+          )
+
+          , React.createElement('div', { className: "hint", style: { marginTop: 10 },}, "降噪在手机本地完成（模型 4.7MB，首次要下载），音频不上传。要转文字稿，把降噪版发给我。"
+
           )
           , marks.length > 0 && (
             React.createElement('button', { className: "btn sm ghost"  , style: { marginTop: 10 },
@@ -7059,7 +7106,131 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
   );
 } exports.default = Site;
 
-}, map: {"../lib/recorder.js":"lib/recorder.js","../lib/store.js":"lib/store.js"} };
+}, map: {"../lib/recorder.js":"lib/recorder.js","../lib/store.js":"lib/store.js","../lib/denoise.js":"lib/denoise.js"} };
+__mods["lib/denoise.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 现场录音降噪：RNNoise（神经网络语音降噪）跑在手机本地，不上传
+const RN_URLS = [
+  'https://fastly.jsdelivr.net/npm/@shiguredo/rnnoise-wasm@2025.1.5/dist/rnnoise.js',
+  'https://unpkg.com/@shiguredo/rnnoise-wasm@2025.1.5/dist/rnnoise.js'
+];
+let rnnoiseMod = null;
+
+// 用 new Function 绕开打包器对动态 import 的改写
+const dynImport = new Function('u', 'return import(u)');
+
+async function loadRnnoise(onStatus) {
+  if (rnnoiseMod) return rnnoiseMod;
+  if (onStatus) onStatus('加载降噪模型（4.7MB，首次较慢）…');
+  for (const url of RN_URLS) {
+    try {
+      const mod = await dynImport(url);
+      const Rnnoise = mod.Rnnoise || (mod.default && mod.default.Rnnoise);
+      if (!Rnnoise) continue;
+      const rn = await Rnnoise.load();
+      rnnoiseMod = rn;
+      return rn;
+    } catch (e) { /* 换下一个源 */ }
+  }
+  throw new Error('降噪模型加载失败（检查网络后重试）');
+}
+
+function encodeWav(samples, sampleRate) {
+  const n = samples.length;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE');
+  w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, n * 2, true);
+  let o = 44;
+  for (let i = 0; i < n; i++) {
+    let s = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+    o += 2;
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+// 音量统计（用于展示降噪前后对比）
+function rms(samples) {
+  let s = 0;
+  for (let i = 0; i < samples.length; i++) s += samples[i] * samples[i];
+  return Math.sqrt(s / Math.max(1, samples.length));
+}
+
+ async function denoiseBlob(blob, hooks = {}) {
+  const { onStatus, onProgress } = hooks;
+  if (onStatus) onStatus('解码音频…');
+  const AC = window.AudioContext || window.webkitAudioContext;
+  const ac = new AC();
+  let audioBuf;
+  try {
+    audioBuf = await ac.decodeAudioData(await blob.arrayBuffer());
+  } finally {
+    try { ac.close(); } catch (e) {}
+  }
+
+  // 统一到 48k 单声道（RNNoise 要求）
+  const TARGET = 48000;
+  const frames = Math.ceil(audioBuf.duration * TARGET);
+  const off = new OfflineAudioContext(1, Math.max(480, frames), TARGET);
+  const src = off.createBufferSource();
+  src.buffer = audioBuf;
+  // 高通：先切掉 90Hz 以下的轰隆声
+  const hp = off.createBiquadFilter();
+  hp.type = 'highpass';
+  hp.frequency.value = 90;
+  src.connect(hp).connect(off.destination);
+  src.start(0);
+  const rendered = await off.startRendering();
+  let pcm = rendered.getChannelData(0);
+
+  const before = rms(pcm);
+
+  if (onStatus) onStatus('神经网络降噪中…');
+  const rn = await loadRnnoise(onStatus);
+  const state = rn.createDenoiseState();
+  const out = new Float32Array(pcm.length);
+  const FRAME = 480;
+  try {
+    for (let i = 0; i + FRAME <= pcm.length; i += FRAME) {
+      // RNNoise 用 int16 量程（-32768..32767）
+      const frame = new Float32Array(FRAME);
+      for (let k = 0; k < FRAME; k++) frame[k] = pcm[i + k] * 32768;
+      state.processFrame(frame);
+      for (let k = 0; k < FRAME; k++) out[i + k] = frame[k] / 32768;
+      if (onProgress && (i / FRAME) % 20 === 0) onProgress(i / pcm.length);
+    }
+    // 尾巴不足一帧直接拷贝
+    const tail = Math.floor(pcm.length / FRAME) * FRAME;
+    for (let i = tail; i < pcm.length; i++) out[i] = pcm[i];
+  } finally {
+    try { state.destroy(); } catch (e) {}
+  }
+
+  // 响度归一：把降噪后的人声拉到合适音量
+  const after = rms(out);
+  const target = 0.06;
+  const gain = after > 1e-5 ? Math.min(12, target / after) : 1;
+  for (let i = 0; i < out.length; i++) {
+    const v = out[i] * gain;
+    out[i] = v > 1 ? 1 : v < -1 ? -1 : v;
+  }
+
+  if (onStatus) onStatus('生成文件…');
+  const wav = encodeWav(out, TARGET);
+  return {
+    blob: wav,
+    url: URL.createObjectURL(wav),
+    duration: out.length / TARGET,
+    before,
+    after: rms(out),
+    gain
+  };
+} exports.denoiseBlob = denoiseBlob;
+
+}, map: {} };
 var __App = __require("App.jsx").default;
 window.ReactDOM.createRoot(document.getElementById("root")).render(window.React.createElement(__App));
   }catch(e){

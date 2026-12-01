@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { SiteRecorder, fmtTime, marksToText } from '../lib/recorder.js';
 import { copyText } from '../lib/store.js';
+import { denoiseBlob } from '../lib/denoise.js';
 
 const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口', '其他'];
 
@@ -12,6 +13,11 @@ export default function Site({ toast }) {
   const [level, setLevel] = useState(0);
   const [result, setResult] = useState(null);
   const [tag, setTag] = useState('问题');
+  const [dnBusy, setDnBusy] = useState(false);
+  const [dnStatus, setDnStatus] = useState('');
+  const [dnPct, setDnPct] = useState(0);
+  const [clean, setClean] = useState(null);
+  const blobRef = useRef(null);
   const meterRef = useRef(null);
   const rafRef = useRef(0);
 
@@ -77,8 +83,27 @@ export default function Site({ toast }) {
     if (res && res.blob) {
       const ext = /mp4|aac/.test(res.type) ? 'm4a' : 'webm';
       const name = '现场录音-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '') + '.' + ext;
+      blobRef.current = res.blob;
+      setClean(null);
       setResult({ url: URL.createObjectURL(res.blob), name, size: res.blob.size, duration: res.duration });
       toast('录音完成 ' + fmtTime(res.duration));
+    }
+  }
+
+  async function denoise() {
+    if (!blobRef.current) return;
+    setDnBusy(true); setDnStatus('准备…'); setDnPct(2);
+    try {
+      const r = await denoiseBlob(blobRef.current, {
+        onStatus: m => setDnStatus(m),
+        onProgress: p => setDnPct(Math.round(p * 100))
+      });
+      setClean(r);
+      toast('降噪完成，可以对比试听');
+    } catch (e) {
+      toast(e.message || '降噪失败');
+    } finally {
+      setDnBusy(false); setDnStatus(''); setDnPct(0);
     }
   }
 
@@ -146,9 +171,31 @@ export default function Site({ toast }) {
             </div>
             <a className="btn sm primary" href={result.url} download={result.name}>存到文件</a>
           </div>
-          <audio controls src={result.url} style={{ width: '100%', marginTop: 10 }} />
+          <div className="small muted" style={{ marginTop: 12 }}>原始录音（保留，便于对比）</div>
+          <audio controls src={result.url} style={{ width: '100%', marginTop: 6 }} />
+
+          <div className="row wrap" style={{ marginTop: 10 }}>
+            <button className="btn sm primary" onClick={denoise} disabled={dnBusy}>
+              {dnBusy ? <><span className="spin" /> {dnStatus || '降噪中'}</> : '🧠 神经网络降噪'}
+            </button>
+          </div>
+          {dnBusy && dnPct > 0 && <div className="progress" style={{ marginTop: 8 }}><i style={{ width: dnPct + '%' }} /></div>}
+
+          {clean && (
+            <div style={{ marginTop: 12 }}>
+              <div className="small muted">降噪后（RNNoise + 高通 + 响度归一）</div>
+              <audio controls src={clean.url} style={{ width: '100%', marginTop: 6 }} />
+              <div className="row wrap" style={{ marginTop: 8 }}>
+                <a className="btn sm primary" href={clean.url} download={(result.name || 'record').replace(/\.\w+$/, '') + '-降噪.wav'}>存降噪版</a>
+                <span className="small muted" style={{ alignSelf: 'center' }}>
+                  增益 {clean.gain.toFixed(1)}× · 底噪 {(clean.before * 100).toFixed(1)}% → {(clean.after * 100).toFixed(1)}%
+                </span>
+              </div>
+            </div>
+          )}
+
           <div className="hint" style={{ marginTop: 10 }}>
-            存到「文件」后，把它发给我，我这边做<strong>神经网络降噪（arnndn）+ 高通滤波 + 响度归一</strong>，再转成文字。这比在手机上调均衡器有效得多。
+            降噪在手机本地完成（模型 4.7MB，首次要下载），音频不上传。要转文字稿，把降噪版发给我。
           </div>
           {marks.length > 0 && (
             <button className="btn sm ghost" style={{ marginTop: 10 }}
