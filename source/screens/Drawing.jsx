@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { runOcr, preprocess } from '../lib/ocr.js';
 import { translateLines } from '../lib/translate.js';
 import { CATS, CAT_ORDER, annotate, summarize, toTSV } from '../lib/dwgparse.js';
 import { findTerms, glossaryTranslate } from '../data/glossary.js';
@@ -37,19 +36,8 @@ export default function Drawing({ toast }) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [pct, setPct] = useState(0);
-  const [lang, setLang] = useState('eng');
-  const [psm, setPsm] = useState(11);
   const [rotate, setRotate] = useState(0);
-  const [hiAcc, setHiAcc] = useState(true);
-  const [noLines, setNoLines] = useState(false);
   const [showFindings, setShowFindings] = useState(true);
-  // 双语对照（英文文档自动翻译）
-  const [bi, setBi] = useState([]);
-  const [biBusy, setBiBusy] = useState(false);
-  const [biPct, setBiPct] = useState(0);
-  const [biDone, setBiDone] = useState(false);
-  const [trMap, setTrMap] = useState(null);     // 原文 → 译文
-  const [showTr, setShowTr] = useState(true);   // 原图叠译文
   const [zoom, setZoom] = useState(1);
   // 默认只显示有意义的类别（备注/材料表行不画框，避免图面太乱）
   // 默认全部类别都画框（否则识别出的"其他文字"不显示，看起来像没起作用）
@@ -85,7 +73,7 @@ export default function Drawing({ toast }) {
     im.src = img;
   }, [img]);
 
-  useEffect(() => { draw(); }, [items, view, shapes, draft, showFindings, showTr, trMap]);
+  useEffect(() => { draw(); }, [items, view, shapes, draft, showFindings]);
 
   function setDraftBoth(d) { draftRef.current = d; setDraft(d); }
 
@@ -166,30 +154,6 @@ export default function Drawing({ toast }) {
       }
       ctx.setLineDash([]);
     }
-    // 原图叠译文：在白底块上写中文，位置与原英文一致
-    if (showTr && trMap && trMap.size && ocred && ocred.image) {
-      const sxs = size.w / ocred.image.width;
-      const sys = size.h / ocred.image.height;
-      for (const it of items) {
-        if (!it.box) continue;
-        const tr = trMap.get((it.text || '').trim());
-        if (!tr) continue;
-        const x = it.box.x0 * sxs, y = it.box.y0 * sys;
-        const w = Math.max(8, (it.box.x1 - it.box.x0) * sxs);
-        const h = Math.max(8, (it.box.y1 - it.box.y0) * sys);
-        ctx.fillStyle = 'rgba(255,255,255,0.94)';
-        ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
-        let fs = Math.max(7, Math.round(h * 0.78));
-        ctx.font = fs + 'px -apple-system, "PingFang SC", system-ui';
-        while (fs > 6 && ctx.measureText(tr).width > w) {
-          fs -= 1;
-          ctx.font = fs + 'px -apple-system, "PingFang SC", system-ui';
-        }
-        ctx.fillStyle = '#0B4FA8';
-        ctx.fillText(tr, x, y + h * 0.78);
-      }
-    }
-
     // 自动标注：规则编号 + 引线 + 短标签
     if (showFindings && anchors.length) {
       const sxA = ocred && ocred.image ? size.w / ocred.image.width : 1;
@@ -261,152 +225,21 @@ export default function Drawing({ toast }) {
     setShapes(prev => prev.concat([Object.assign({}, s, { id: ++shapeId.current })]));
   }
 
-  // 公共：从源画布裁一块 → 放大 → 识别 → 坐标还原到全图预处理空间
-  async function ocrCrop(src, rx, ry, cw, ch, fFull, toOrig) {
-    const scale = Math.max(1, Math.min(2.5, 2200 / Math.max(cw, ch)));
-    const cv2 = document.createElement('canvas');
-    cv2.width = Math.round(cw * scale); cv2.height = Math.round(ch * scale);
-    const cx2 = cv2.getContext('2d');
-    cx2.fillStyle = '#fff'; cx2.fillRect(0, 0, cv2.width, cv2.height);
-    cx2.imageSmoothingQuality = 'high';
-    cx2.drawImage(src, rx, ry, cw, ch, 0, 0, cv2.width, cv2.height);
-    const res = await runOcr(cv2.toDataURL('image/png'), {
-      lang, psm: 6, maxSide: 2600, rotate: 0,
-      invert: null, adaptive: false, deskew: true,
-      perspective: false, flatten: true
-    });
-    const k = cw / res.image.width;
-    const units = (res.lineBoxes && res.lineBoxes.length ? res.lineBoxes : res.words || [])
-      .map(w => ({
-        text: w.text, conf: w.conf,
-        box: {
-          x0: (rx + w.box.x0 * k) * toOrig * fFull,
-          y0: (ry + w.box.y0 * k) * toOrig * fFull,
-          x1: (rx + w.box.x1 * k) * toOrig * fFull,
-          y1: (ry + w.box.y1 * k) * toOrig * fFull
-        }
-      }))
-      .filter(u => u.text && /[A-Za-z0-9\u4e00-\u9fff]/.test(u.text));
-    return units;
-  }
-
-  // 把整图按角度转正，作为分块识别的底图
-  function sourceCanvas(im, deg) {
-    if (!deg) return im;
-    const rad = deg * Math.PI / 180;
-    const w = im.naturalWidth, h = im.naturalHeight;
-    const c = document.createElement('canvas');
-    const s = Math.abs(Math.sin(rad)), co = Math.abs(Math.cos(rad));
-    c.width = Math.round(w * co + h * s);
-    c.height = Math.round(h * co + w * s);
-    const x = c.getContext('2d');
-    x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
-    x.translate(c.width / 2, c.height / 2);
-    x.rotate(rad);
-    x.imageSmoothingQuality = 'high';
-    x.drawImage(im, -w / 2, -h / 2);
-    return c;
-  }
-
-  // 合并去重：文字相同且位置接近的只留置信度高的
-  function dedupe(list) {
-    const out = [];
-    for (const it of list) {
-      const cx = (it.box.x0 + it.box.x1) / 2, cy = (it.box.y0 + it.box.y1) / 2;
-      const dup = out.find(o => {
-        if (o.text.toLowerCase() !== it.text.toLowerCase()) return false;
-        const ox = (o.box.x0 + o.box.x1) / 2, oy = (o.box.y0 + o.box.y1) / 2;
-        const d = Math.hypot(o._cx - cx, o._cy - cy);
-        return d < Math.max(o.box.x1 - o.box.x0, it.box.x1 - it.box.x0) * 1.5;
-      });
-      if (dup) { if (it.conf > dup.conf) { dup.conf = it.conf; dup.box = it.box; } continue; }
-      out.push(Object.assign({}, it, { _cx: cx, _cy: cy }));
-    }
-    return out.map(({ _cx, _cy, ...rest }) => rest);
-  }
-
-  // 分块识别：整图切成 rows×cols，每块放大后单独识别，再合并
-  async function doOcrTiles(rowsIn, colsIn, srcDataUrl) {
-    const source = srcDataUrl || img;
-    if (!source) { toast('先选一张图纸'); return; }
-    let im0 = srcDataUrl ? null : imgElRef.current;
-    if (srcDataUrl) {
-      im0 = await new Promise((res, rej) => {
-        const im = new Image();
-        im.onload = () => res(im); im.onerror = () => rej(new Error('图片读取失败'));
-        im.src = srcDataUrl;
-      }).catch(() => null);
-    }
-    if (!im0) { toast('图片还没加载好，稍等再试'); return; }
-    setBusy(true); setItems([]); setOcred(null); setTransLines([]);
-    setStatus('准备分块…'); setPct(0);
-    try {
-      const full = await preprocess(source, { invert: null, rotate, maxSide: 3400 });
-      const src = sourceCanvas(im0, rotate);
-      const W = src.width || src.naturalWidth;
-      const H = src.height || src.naturalHeight;
-      // 自动定块数：每块保持 ~1400px 原分辨率，绝不把图缩小后识别
-      const auto = !rowsIn || !colsIn;
-      const per = 1400;
-      const cols = auto ? Math.max(2, Math.min(6, Math.round(W / per))) : colsIn;
-      const rows = auto ? Math.max(2, Math.min(6, Math.round(H / per))) : rowsIn;
-      const overlap = 0.14;
-      const tw = W / cols, th = H / rows;
-      const tileW = Math.min(W, tw * (1 + 2 * overlap));
-      const tileH = Math.min(H, th * (1 + 2 * overlap));
-      const fFull = full.width / full.origW;   // 原图 → 全图预处理坐标
-      // 转正后尺寸与原图不同，需要换算回原图坐标
-      const toOrig = im0.naturalWidth / W;
-
-      const all = [];
-      const total = rows * cols;
-      let n = 0;
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          const rx = Math.max(0, Math.min(W - tileW, c * tw - tileW * overlap / 2));
-          const ry = Math.max(0, Math.min(H - tileH, r * th - tileH * overlap / 2));
-          const cw = Math.min(tileW, W - rx), ch = Math.min(tileH, H - ry);
-          // 只放大不缩小：保证字不会被二次缩水
-          setStatus('识别第 ' + (n + 1) + '/' + total + ' 块…');
-          const units = await ocrCrop(src, rx, ry, cw, ch, fFull, toOrig);
-          for (const u of units) all.push(u);
-          setPct(Math.round(((n + 1) / total) * 100));
-          n++;
-          setPct(Math.round((n / total) * 100));
-        }
-      }
-      const merged = dedupe(all);
-      const hs = merged.map(m => m.box ? (m.box.y1 - m.box.y0) : 0).filter(h => h > 0).sort((a, b) => a - b);
-      const medH = hs.length ? Math.round(hs[Math.floor(hs.length / 2)]) : 0;
-      setOcred({ lines: merged.map(m => m.text), words: merged, lineBoxes: merged, image: full, confidence: null, medH });
-      setItems(annotate(merged));
-      setStatus('');
-      toast(merged.length ? '分块识别到 ' + merged.length + ' 条文字' : '没识别出文字，试着提高清晰度或改用取字区');
-      if (merged.length) setView('report');
-    } catch (e) {
-      setStatus('');
-      toast(e.message || '分块识别失败');
-    } finally {
-      setBusy(false); setPct(0);
-    }
-  }
-
-  // 区域识别：只把框里那块放大识别，精度远高于整页
+  // 区域识别：只识别框里那块（PP-OCR，放大后精度更高）
   async function ocrRegion(rect) {
     const im = imgElRef.current;
     const cv = canvasRef.current;
     if (!im || !cv) return;
-    const sc = im.naturalWidth / cv.width;      // canvas → 原图
+    const sc = im.naturalWidth / cv.width;
     const rx = Math.max(0, rect.x0 * sc), ry = Math.max(0, rect.y0 * sc);
     const rw = Math.min(im.naturalWidth - rx, (rect.x1 - rect.x0) * sc);
     const rh = Math.min(im.naturalHeight - ry, (rect.y1 - rect.y0) * sc);
     if (rw < 20 || rh < 20) { toast('区域太小'); return; }
 
-    setBusy(true); setStatus('正在放大识别该区域…'); setPct(0);
+    setBusy(true); setStatus('识别该区域…'); setPct(5);
     try {
-      // 把区域放大到 ~2400px 再识别
-      const target = 2400;
-      const scale = Math.max(1, Math.min(4, target / Math.max(rw, rh)));
+      const target = 2000;
+      const scale = Math.max(1, Math.min(3, target / Math.max(rw, rh)));
       const c = document.createElement('canvas');
       c.width = Math.round(rw * scale); c.height = Math.round(rh * scale);
       const x = c.getContext('2d');
@@ -414,301 +247,34 @@ export default function Drawing({ toast }) {
       x.imageSmoothingQuality = 'high';
       x.drawImage(im, rx, ry, rw, rh, 0, 0, c.width, c.height);
 
-      const res = await runOcr(c.toDataURL('image/png'), {
-        lang, psm: 6, invert: null,
-        maxSide: 3000, adaptive: hiAcc, deskew: true, lineRemoval: noLines,
-        onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
+      const res = await runPpOcr(c, {
+        onStatus: m => setStatus(m),
+        onProgress: p => setPct(10 + Math.round(p * 85))
       });
-
-      // 全图预处理尺寸（用于坐标系换算）
-      let full = ocred && ocred.image;
-      if (!full) {
-        const fp = await preprocess(img, { invert: null, maxSide: 3400, rotate });
-        full = fp;
-        setOcred({ lines: [], words: [], lineBoxes: [], image: fp, confidence: null });
-      }
-      const k = rw / res.image.width;        // 区域识别图 → 原图
-      const f = full.width / full.origW;     // 原图 → 全图预处理坐标
-      const units = (res.lineBoxes && res.lineBoxes.length ? res.lineBoxes : res.words || []).map(w => ({
-        text: w.text,
-        conf: w.conf,
+      const k = rw / c.width;                 // 识别坐标 → 原图
+      const units = res.items.map(it => ({
+        text: it.text, conf: it.conf,
         box: {
-          x0: (rx + w.box.x0 * k) * f, y0: (ry + w.box.y0 * k) * f,
-          x1: (rx + w.box.x1 * k) * f, y1: (ry + w.box.y1 * k) * f
+          x0: rx + it.box.x0 * k, y0: ry + it.box.y0 * k,
+          x1: rx + it.box.x1 * k, y1: ry + it.box.y1 * k
         }
       }));
       const ann = annotate(units);
       setItems(prev => prev.concat(ann));
       setShapes(prev => prev.concat([{ id: ++shapeId.current, type: 'box', x0: rect.x0, y0: rect.y0, x1: rect.x1, y1: rect.y1, color: '#0B6BCB' }]));
-      setStatus('');
+      if (!ocred || !ocred.image) {
+        setOcred({ lines: [], words: [], lineBoxes: [], image: { width: im.naturalWidth, height: im.naturalHeight, origW: im.naturalWidth, origH: im.naturalHeight }, confidence: null });
+      }
+      setStatus(''); setPct(100);
+      dlog('ppocr.region', { items: ann.length });
       toast(ann.length ? '该区域识别到 ' + ann.length + ' 条' : '这块没识别出文字，试着框得紧一点');
       if (ann.length) setView('report');
     } catch (e) {
       setStatus('');
+      dlog('ppocr.region.fail', String(e && e.message || e));
       toast(e.message || '区域识别失败');
     } finally {
       setBusy(false); setPct(0);
-    }
-  }
-
-  // ── 分区拍摄：一张只拍一块，原分辨率识别，累积成一份报告 ──
-  function pickShot() { if (shotInputRef.current) shotInputRef.current.click(); }
-
-  async function onShotFile(e) {
-    const f = e.target.files && e.target.files[0];
-    e.target.value = '';
-    if (!f) return;
-    const dataUrl = await new Promise((res, rej) => {
-      const fr = new FileReader();
-      fr.onload = () => res(fr.result);
-      fr.onerror = () => rej(new Error('读取失败'));
-      fr.readAsDataURL(f);
-    }).catch(() => null);
-    if (!dataUrl) { toast('图片读取失败'); return; }
-
-    setBusy(true); setStatus('识别这一块…'); setPct(30);
-    try {
-      const res = await runOcr(dataUrl, {
-        lang, psm: 6, maxSide: 3600, sharpen: true, adaptive: false, deskew: true, rotate: 0,
-        perspective: true, flatten: true,
-        onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
-      });
-      const src = (res.lineBoxes && res.lineBoxes.length ? res.lineBoxes : res.words || []);
-      // 判断这块字够不够大：取行高中位数（原图像素）
-      const heights = src.map(w => w.box ? (w.box.y1 - w.box.y0) : 0).filter(h => h > 0).sort((a, b) => a - b);
-      const medH = heights.length ? heights[Math.floor(heights.length / 2)] : 0;
-      const avgConf = src.length ? Math.round(src.reduce((a, w) => a + (w.conf || 0), 0) / src.length) : 0;
-      const units = src.map(w => ({ text: w.text, conf: w.conf, box: null }));
-      const good = units.filter(u => u.text && /[A-Za-z0-9\u4e00-\u9fff]/.test(u.text));
-      const tooSmall = medH > 0 && medH < 18;
-      const lowConf = good.length > 0 && avgConf < 62;
-      const needRetake = tooSmall || lowConf || good.length === 0;
-      setShots(prev => prev.concat([{
-        id: Date.now(), count: good.length, thumb: dataUrl, units: good,
-        medH: Math.round(medH), avgConf, needRetake
-      }]));
-      setPct(100); setStatus('');
-      if (needRetake) {
-        toast(tooSmall ? '这块字太小（行高约 ' + Math.round(medH) + 'px），靠近重拍会更准' : (good.length ? '识别质量偏低，建议重拍这块' : '这块没读出字，靠近一点重拍'));
-      } else {
-        toast('这一块识别到 ' + good.length + ' 条（行高 ' + Math.round(medH) + 'px，均信 ' + avgConf + '%）');
-      }
-    } catch (err) {
-      setStatus('');
-      toast(err.message || '识别失败');
-    } finally {
-      setBusy(false); setPct(0);
-    }
-  }
-
-  // 把多张的结果合成一份报告
-  function buildFromShots() {
-    const all = [];
-    for (const s of shots) for (const u of s.units) all.push(u);
-    if (!all.length) { toast('还没有识别到内容'); return; }
-    setItems(annotate(all));
-    setOcred({ lines: all.map(u => u.text), words: all, lineBoxes: all, image: null, confidence: null });
-    setTransLines(all.map(u => ({ src: u.text, dst: '', terms: findTerms(u.text), state: 'shot' })));
-    setView('report');
-    toast('已合并 ' + shots.length + ' 张，共 ' + all.length + ' 条');
-  }
-
-  function pickFile() { if (fileRef.current) fileRef.current.click(); }
-
-  async function onFile(e) {
-    const f = e.target.files && e.target.files[0];
-    if (!f) return;
-    const isPdf = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name || '');
-    if (isPdf) { await handlePdf(f); e.target.value = ''; return; }
-    const fr = new FileReader();
-    fr.onload = () => {
-      setImg(fr.result); setOcred(null); setItems([]); setTransLines([]);
-      setShapes([]); setDraftBoth(null); setMmPerPx(null); setStatus(''); setView('img');
-    };
-    fr.onerror = () => toast('图片读取失败');
-    fr.readAsDataURL(f);
-    e.target.value = '';
-  }
-
-  // PDF：有文字层就直接抽（准），没有就渲染成高清图再识别
-  async function handlePdf(file) {
-    setBusy(true); setStatus('读取 PDF…'); setPct(20);
-    try {
-      const buf = await file.arrayBuffer();
-      const res = await readPdf(buf, { targetW: 3000 });
-      dlog('pdf.read', { mode: res.mode, pages: res.numPages, size: res.width ? res.width + 'x' + res.height : null });
-      setPct(60);
-      if (res.mode === 'text') {
-        const thumb = document.createElement('canvas');
-        thumb.width = 10; thumb.height = 10;
-        setImg(null);
-        setOcred({ lines: res.lines, words: res.units, lineBoxes: res.units, image: res.image, confidence: 99, medH: 0 });
-        setItems(annotate(res.units));
-        setStatus(''); setPct(100);
-        toast('PDF 文字层直接抽取：' + res.units.length + ' 行（无需识别，最准）');
-        setView('report');
-      } else {
-        // 扫描版 PDF：先显示图，然后自动识别（不用用户再点）
-        setImg(res.dataUrl);
-        setOcred(null); setItems([]); setTransLines([]); setView('img');
-        setStatus('');
-        setBusy(false);
-        toast('扫描版 PDF，已按 ' + res.width + 'px 渲染，正在自动识别…');
-        await doPpOcr(res.dataUrl);
-        return;
-      }
-    } catch (err) {
-      setStatus('');
-      dlog('pdf.fail', String(err && err.message || err));
-      toast(err.message || 'PDF 读取失败');
-    } finally {
-      setBusy(false); setPct(0);
-    }
-  }
-
-  // 深度学习识别（PP-OCR）：识别率远高于 tesseract，是本 app 的主力引擎
-  async function doPpOcr(srcDataUrl) {
-    const source = srcDataUrl || img;
-    if (!source) { toast('先选一张图纸'); return; }
-    setBusy(true); setItems([]); setOcred(null); setTransLines([]); setStatus('准备模型…'); setPct(5);
-    try {
-      const im = await new Promise((res, rej) => {
-        const i2 = new Image();
-        i2.onload = () => res(i2); i2.onerror = () => rej(new Error('图片读取失败'));
-        i2.src = source;
-      });
-      // 限制到 2400px 以内，兼顾精度与速度
-      const MAXS = 2400;
-      const ratio = Math.min(1, MAXS / Math.max(im.naturalWidth, im.naturalHeight));
-      const cw = Math.round(im.naturalWidth * ratio), ch = Math.round(im.naturalHeight * ratio);
-      const cv = document.createElement('canvas');
-      cv.width = cw; cv.height = ch;
-      const cx = cv.getContext('2d');
-      cx.fillStyle = '#fff'; cx.fillRect(0, 0, cw, ch);
-      cx.imageSmoothingQuality = 'high';
-      cx.drawImage(im, 0, 0, cw, ch);
-
-      const res = await runPpOcr(cv, {
-        onStatus: m => setStatus(m),
-        onProgress: p => setPct(10 + Math.round(p * 85))
-      });
-      const k = im.naturalWidth / cw;   // 回到原图坐标
-      const units = res.items.map(it => ({
-        text: it.text,
-        conf: it.conf,
-        box: {
-          x0: it.box.x0 * k, y0: it.box.y0 * k,
-          x1: it.box.x1 * k, y1: it.box.y1 * k
-        }
-      }));
-      setOcred({ lines: units.map(u => u.text), words: units, lineBoxes: units, image: { width: im.naturalWidth, height: im.naturalHeight, origW: im.naturalWidth, origH: im.naturalHeight }, confidence: null });
-      setItems(annotate(units));
-      setStatus(''); setPct(100);
-      dlog('ppocr.ok', { items: units.length, trusted: units.filter(u => u.conf >= 55).length });
-      toast(units.length ? '深度学习识别到 ' + units.length + ' 条文字' : '没识别出文字');
-      if (units.length) {
-        setView('report');
-        if (mostlyEnglish(units)) {
-          toast('识别到英文文档，正在自动翻译…');
-          translateDoc(units);
-        }
-      }
-    } catch (e) {
-      setStatus('');
-      dlog('ppocr.fail', String(e && e.message || e));
-      toast(e.message || '深度学习识别失败');
-    } finally {
-      setBusy(false); setPct(0);
-    }
-  }
-
-  // 英文文档自动翻译：逐行出中文，做成双语对照
-  // 先用术语库直译（专业词更准，且不耗翻译额度）
-  function glossaryFirst(text) {
-    try {
-      const r = glossaryTranslate(text, 'en2zh');
-      if (r && r.text && r.text.trim() && r.text.trim() !== text.trim() && (r.hits || []).length) {
-        return r.text.trim();
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  async function translateDoc(units) {
-    const list = (units || []).filter(u => u.text && u.text.trim().length > 1);
-    if (!list.length) return;
-    const seen = new Set();
-    const lines = [];
-    const localMap = new Map();
-    for (const u of list) {
-      const t = u.text.trim();
-      if (seen.has(t)) continue;
-      seen.add(t);
-      const g = glossaryFirst(t);
-      if (g) localMap.set(t, g);      // 术语库能译的先本地解决
-      else lines.push(t);
-      if (lines.length >= 50) break;
-    }
-    // 术语库已解决的部分先上图
-    if (localMap.size) { setTrMap(new Map(localMap)); setShowTr(true); }
-    setBiBusy(true); setBiPct(0); setBiDone(false);
-    try {
-      const res = await translateLines(lines, 'en', 'zh-CN', {
-        limit: 50, gap: 110,
-        onProgress: (p, i, total) => { setBiPct(Math.round((i / Math.max(1, total)) * 100)); }
-      });
-      const rows = res.map(r => ({ src: r.src, dst: r.dst, state: r.state }));
-      setBi(rows);
-      const m = new Map(localMap);
-      for (const r of rows) if (r.dst && r.dst.trim() && r.dst.trim() !== r.src.trim()) m.set(r.src.trim(), r.dst.trim());
-      setTrMap(m.size ? m : null);
-      setShowTr(true);
-      const quota = rows.some(r => r.state === 'quota');
-      setBiDone(true);
-      if (quota) toast('翻译额度用完，已翻 ' + rows.filter(r => r.dst).length + ' 行，明天可继续');
-    } catch (e) {
-      toast(e.message || '翻译失败');
-    } finally {
-      setBiBusy(false); setBiPct(0);
-    }
-  }
-
-  // 判断是否主要为英文
-  function mostlyEnglish(units) {
-    let ascii = 0, cjk = 0;
-    for (const u of units || []) {
-      for (const ch of u.text || '') {
-        if (/[A-Za-z]/.test(ch)) ascii++;
-        else if (/[一-鿿]/.test(ch)) cjk++;
-      }
-    }
-    return ascii > 40 && cjk / Math.max(1, ascii + cjk) < 0.15;
-  }
-
-  async function doOcr(all, srcDataUrl) {
-    const source = srcDataUrl || img;
-    if (!source) { toast('先选一张图纸'); return; }
-    setBusy(true); setItems([]); setOcred(null); setTransLines([]); setStatus('准备中…'); setPct(0);
-    try {
-      const res = await runOcr(source, {
-        lang, psm: all ? psm : 6,
-        invert: null,
-        rotate,
-        maxSide: 3400,
-        adaptive: false, deskew: true, perspective: true, flatten: true,
-        onProgress: (m, p) => { setStatus(m); if (typeof p === 'number') setPct(Math.round(p * 100)); }
-      });
-      setOcred(res);
-      const units = (res.lineBoxes && res.lineBoxes.length) ? res.lineBoxes : (res.words || []);
-      setItems(annotate(units));
-      setStatus('');
-      toast(units.length ? '识别到 ' + units.length + ' 条文字' : '没识别到文字，改用「取字区」逐块识别');
-      if (units.length) setView('report');
-    } catch (e) {
-      setStatus('');
-      toast(e.message || '识别失败');
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -830,6 +396,202 @@ export default function Drawing({ toast }) {
     } finally { setBusy(false); setStatus(''); }
   }
 
+  // ── 主识别：PP-OCR（深度学习）──
+  async function doPpOcr(srcDataUrl) {
+    const source = srcDataUrl || img;
+    if (!source) { toast('先选一张图纸'); return; }
+    setBusy(true); setItems([]); setOcred(null); setTransLines([]);
+    setStatus('准备模型…'); setPct(5);
+    try {
+      const im = await new Promise((res, rej) => {
+        const i2 = new Image();
+        i2.onload = () => res(i2); i2.onerror = () => rej(new Error('图片读取失败'));
+        i2.src = source;
+      });
+      const MAXS = 2400;
+      const r = Math.min(1, MAXS / Math.max(im.naturalWidth, im.naturalHeight));
+      const cw = Math.round(im.naturalWidth * r), ch = Math.round(im.naturalHeight * r);
+
+      const rot = ((rotate % 360) + 360) % 360;
+      const swap = rot === 90 || rot === 270;
+      const cv = document.createElement('canvas');
+      cv.width = swap ? ch : cw;
+      cv.height = swap ? cw : ch;
+      const cx = cv.getContext('2d');
+      cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
+      cx.imageSmoothingQuality = 'high';
+      if (rot) {
+        cx.translate(cv.width / 2, cv.height / 2);
+        cx.rotate(rot * Math.PI / 180);
+        cx.drawImage(im, -cw / 2, -ch / 2, cw, ch);
+      } else {
+        cx.drawImage(im, 0, 0, cw, ch);
+      }
+
+      const res = await runPpOcr(cv, {
+        onStatus: m => setStatus(m),
+        onProgress: p => setPct(10 + Math.round(p * 85))
+      });
+
+      // 识别坐标 → 原图坐标（考虑旋转）
+      const k = im.naturalWidth / cw;
+      const mapPt = (bx, by) => {
+        if (!rot) return { x: bx * k, y: by * k };
+        const W = cv.width, H = cv.height;
+        if (rot === 90) return { x: by * k, y: (W - bx) * k };
+        if (rot === 180) return { x: (W - bx) * k, y: (H - by) * k };
+        return { x: (H - by) * k, y: bx * k };
+      };
+      const units = res.items.map(it => {
+        const p1 = mapPt(it.box.x0, it.box.y0);
+        const p2 = mapPt(it.box.x1, it.box.y1);
+        return {
+          text: it.text, conf: it.conf,
+          box: {
+            x0: Math.min(p1.x, p2.x), y0: Math.min(p1.y, p2.y),
+            x1: Math.max(p1.x, p2.x), y1: Math.max(p1.y, p2.y)
+          }
+        };
+      });
+
+      setOcred({
+        lines: units.map(u => u.text), words: units, lineBoxes: units,
+        image: { width: im.naturalWidth, height: im.naturalHeight, origW: im.naturalWidth, origH: im.naturalHeight },
+        confidence: null
+      });
+      setItems(annotate(units));
+      setStatus(''); setPct(100);
+      dlog('ppocr.ok', { items: units.length, trusted: units.filter(u => u.conf >= 55).length });
+      toast(units.length ? '识别到 ' + units.length + ' 条文字' : '没识别出文字');
+      if (units.length) setView('report');
+    } catch (e) {
+      setStatus('');
+      dlog('ppocr.fail', String(e && e.message || e));
+      toast(e.message || '识别失败');
+    } finally {
+      setBusy(false); setPct(0);
+    }
+  }
+
+  // ── 文件入口 ──
+  function pickFile() { if (fileRef.current) fileRef.current.click(); }
+  function pickShot() { if (shotInputRef.current) shotInputRef.current.click(); }
+
+  async function onFile(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    const isPdf = /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name || '');
+    if (isPdf) { await handlePdf(f); return; }
+    const url = await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.onerror = () => rej(new Error('读取失败'));
+      fr.readAsDataURL(f);
+    }).catch(() => null);
+    if (!url) { toast('图片读取失败'); return; }
+    setImg(url);
+    setOcred(null); setItems([]); setTransLines([]); setShots([]);
+    setView('img');
+  }
+
+  // PDF：有文字层直接抽（准），扫描版渲染成图后自动识别
+  async function handlePdf(file) {
+    setBusy(true); setStatus('读取 PDF…'); setPct(20);
+    try {
+      const buf = await file.arrayBuffer();
+      const res = await readPdf(buf, { targetW: 2400 });
+      dlog('pdf.read', { mode: res.mode, pages: res.numPages });
+      setPct(60);
+      if (res.mode === 'text') {
+        setImg(null);
+        setOcred({ lines: res.lines, words: res.units, lineBoxes: res.units, image: res.image, confidence: 99, medH: 0 });
+        setItems(annotate(res.units));
+        setStatus(''); setPct(100);
+        toast('PDF 文字层直接抽取：' + res.units.length + ' 行（无需识别，最准）');
+        setView('report');
+      } else {
+        setImg(res.dataUrl);
+        setOcred(null); setItems([]); setTransLines([]); setView('img');
+        setStatus(''); setBusy(false);
+        toast('扫描版 PDF，已按 ' + res.width + 'px 渲染，正在识别…');
+        await doPpOcr(res.dataUrl);
+        return;
+      }
+    } catch (err) {
+      setStatus('');
+      dlog('pdf.fail', String(err && err.message || err));
+      toast(err.message || 'PDF 读取失败');
+    } finally {
+      setBusy(false); setPct(0);
+    }
+  }
+
+  // 分区拍摄：一张只拍一块，原分辨率识别，累积成一份报告
+  async function onShotFile(e) {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    const dataUrl = await new Promise((res, rej) => {
+      const fr = new FileReader();
+      fr.onload = () => res(fr.result);
+      fr.onerror = () => rej(new Error('读取失败'));
+      fr.readAsDataURL(f);
+    }).catch(() => null);
+    if (!dataUrl) { toast('图片读取失败'); return; }
+
+    setBusy(true); setStatus('识别这一块…'); setPct(10);
+    try {
+      const im = await new Promise((res, rej) => {
+        const i2 = new Image();
+        i2.onload = () => res(i2); i2.onerror = () => rej(new Error('图片读取失败'));
+        i2.src = dataUrl;
+      });
+      const MAXS = 2000;
+      const r = Math.min(1, MAXS / Math.max(im.naturalWidth, im.naturalHeight));
+      const cw = Math.round(im.naturalWidth * r), ch = Math.round(im.naturalHeight * r);
+      const cv = document.createElement('canvas');
+      cv.width = cw; cv.height = ch;
+      const cx = cv.getContext('2d');
+      cx.fillStyle = '#fff'; cx.fillRect(0, 0, cw, ch);
+      cx.imageSmoothingQuality = 'high';
+      cx.drawImage(im, 0, 0, cw, ch);
+
+      const res = await runPpOcr(cv, {
+        onStatus: m => setStatus(m),
+        onProgress: p => setPct(10 + Math.round(p * 85))
+      });
+      const k = im.naturalWidth / cw;
+      const units = res.items.map(it => ({
+        text: it.text, conf: it.conf,
+        box: { x0: it.box.x0 * k, y0: it.box.y0 * k, x1: it.box.x1 * k, y1: it.box.y1 * k }
+      }));
+      const hs = units.map(u => u.box.y1 - u.box.y0).filter(h => h > 0).sort((a, b) => a - b);
+      const medH = hs.length ? Math.round(hs[Math.floor(hs.length / 2)]) : 0;
+      const needRetake = units.length === 0 || (medH > 0 && medH < 18);
+      setShots(prev => prev.concat([{ id: Date.now(), count: units.length, thumb: dataUrl, units, medH, needRetake }]));
+      setStatus(''); setPct(100);
+      if (needRetake) toast(medH && medH < 18 ? '这块字偏小（行高 ' + medH + 'px），靠近重拍更准' : '这块没读出字，靠近一点重拍');
+      else toast('识别到 ' + units.length + ' 条（行高 ' + medH + 'px）');
+    } catch (err) {
+      setStatus('');
+      toast(err.message || '识别失败');
+    } finally {
+      setBusy(false); setPct(0);
+    }
+  }
+
+  function buildFromShots() {
+    const all = [];
+    for (const sh of shots) for (const u of sh.units) all.push(u);
+    if (!all.length) { toast('还没有识别到内容'); return; }
+    setItems(annotate(all));
+    setOcred({ lines: all.map(u => u.text), words: all, lineBoxes: all, image: null, confidence: null });
+    setTransLines(all.map(u => ({ src: u.text, dst: '', terms: findTerms(u.text), state: 'shot' })));
+    setView('report');
+    toast('已合并 ' + shots.length + ' 张，共 ' + all.length + ' 条');
+  }
+
   const cats = CAT_ORDER.filter(k => summary.byCat[k] && summary.byCat[k].length > 0);
 
   return (
@@ -852,49 +614,22 @@ export default function Drawing({ toast }) {
             </div>}
 
         <div className="grid2" style={{ marginTop: 12 }}>
-          <div>
-            <span className="label">图纸语言</span>
-            <select className="select" value={lang} onChange={e => setLang(e.target.value)}>
-              <option value="eng">英文图纸</option>
-              <option value="chi_sim">含中文</option>
-            </select>
-          </div>
-          <div>
-            <span className="label">文字排布</span>
-            <select className="select" value={psm} onChange={e => setPsm(Number(e.target.value))}>
-              <option value={11}>分散标注</option>
-              <option value={6}>成块文字</option>
-              <option value={3}>成段文字</option>
-            </select>
-          </div>
         </div>
 
         <div className="row between" style={{ marginTop: 12 }}>
           <span className="label" style={{ margin: 0 }}>倾斜校正 {rotate}°</span>
           <div className="row">
-            <button className="btn sm plain" onClick={() => setRotate(Math.max(-8, rotate - 0.5))}>−</button>
-            <button className="btn sm plain" onClick={() => setRotate(0)}>0</button>
-            <button className="btn sm plain" onClick={() => setRotate(Math.min(8, rotate + 0.5))}>＋</button>
+            <button className="btn sm plain" onClick={() => setRotate((rotate + 270) % 360)}>↺ 90°</button>
+            <button className="btn sm plain" onClick={() => setRotate(0)}>复位</button>
+            <button className="btn sm plain" onClick={() => setRotate((rotate + 90) % 360)}>↻ 90°</button>
           </div>
         </div>
 
-        <label className="row between" style={{ marginTop: 10, alignItems: 'center' }}>
-          <span className="small">高精度模式（锐化+二值化，慢一些）</span>
-          <input type="checkbox" checked={hiAcc} style={{ width: 22, height: 22 }} onChange={e => setHiAcc(e.target.checked)} />
-        </label>
-        <label className="row between" style={{ marginTop: 10, alignItems: 'center' }}>
-          <span className="small">去长直线（图纸线条多时试试）</span>
-          <input type="checkbox" checked={noLines} style={{ width: 22, height: 22 }} onChange={e => setNoLines(e.target.checked)} />
-        </label>
 
         <div className="row wrap" style={{ marginTop: 12 }}>
           <button className="btn primary grow" onClick={() => doPpOcr()} disabled={busy || !img}>
             {busy ? <><span className="spin" /> {status || '处理中'}</> : '🧠 深度学习识别（推荐）'}
           </button>
-        </div>
-        <div className="row wrap" style={{ marginTop: 8 }}>
-          <button className="btn sm ghost" onClick={() => doOcrTiles()} disabled={busy || !img}>本地分块（旧引擎）</button>
-          <button className="btn sm plain" onClick={() => doOcr(true)} disabled={busy || !img}>整页（旧引擎）</button>
         </div>
         {busy && pct > 0 && <div className="progress" style={{ marginTop: 10 }}><i style={{ width: pct + '%' }} /></div>}
         <div className="hint" style={{ marginTop: 10 }}>
@@ -1087,12 +822,6 @@ export default function Drawing({ toast }) {
                   <button key={t.id} className={'chip' + (tool === t.id ? ' on' : '')} onClick={() => setTool(t.id)}>{t.label}</button>
                 ))}
               </div>
-              {trMap && (
-                <div className="row between" style={{ marginBottom: 8, alignItems: 'center' }}>
-                  <span className="small">图上叠中文译文（{trMap.size} 处）</span>
-                  <input type="checkbox" checked={showTr} style={{ width: 22, height: 22 }} onChange={e => setShowTr(e.target.checked)} />
-                </div>
-              )}
               {tool === 'region' && <div className="hint" style={{ marginBottom: 8 }}>在图上框住要识别的区域（如标题栏、重量表），松手即开始识别。</div>}
               <canvas ref={canvasRef} className="draw-canvas"
                 onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp}
@@ -1198,35 +927,6 @@ export default function Drawing({ toast }) {
                   <div className="hint" style={{ marginTop: 8 }}>
                     参数由标签位置配对提取，请与原件核对；尤其确认母材组别、厚度范围、预热/层间温度是否覆盖实际焊缝。
                   </div>
-                </div>
-              )}
-
-              {(biBusy || bi.length > 0) && (
-                <div className="card">
-                  <div className="row between" style={{ marginBottom: 8 }}>
-                    <div className="section-title" style={{ margin: 0 }}>双语对照</div>
-                    {biBusy && <span className="spin" />}
-                  </div>
-                  {biBusy && (
-                    <>
-                      <div className="small muted">正在翻译…（逐行）</div>
-                      <div className="progress" style={{ marginTop: 8 }}><i style={{ width: biPct + '%' }} /></div>
-                    </>
-                  )}
-                  {bi.map((r, i) => (
-                    <div key={i} style={{ padding: '8px 0', borderBottom: i < bi.length - 1 ? '0.5px solid var(--line)' : 'none' }}>
-                      <div className="mono small" style={{ color: 'var(--muted)', wordBreak: 'break-word' }}>{r.src}</div>
-                      <div className="small" style={{ marginTop: 3, color: r.dst ? 'var(--text)' : 'var(--muted)' }}>
-                        {r.dst || (r.state === 'quota' ? '（额度用完）' : '—')}
-                      </div>
-                    </div>
-                  ))}
-                  {!biBusy && bi.length > 0 && (
-                    <div className="row wrap" style={{ marginTop: 10 }}>
-                      <button className="btn sm ghost" onClick={() => copyText(bi.map(r => r.src + '\n→ ' + r.dst).join('\n\n')).then(ok => toast(ok ? '已复制双语' : '复制失败'))}>复制双语</button>
-                      <button className="btn sm plain" onClick={() => itemSet && null} style={{ display: 'none' }} />
-                    </div>
-                  )}
                 </div>
               )}
 
