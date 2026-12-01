@@ -561,12 +561,14 @@ var _Translatejsx = require('./screens/Translate.jsx'); var _Translatejsx2 = _in
 var _Minutesjsx = require('./screens/Minutes.jsx'); var _Minutesjsx2 = _interopRequireDefault(_Minutesjsx);
 var _Drawingjsx = require('./screens/Drawing.jsx'); var _Drawingjsx2 = _interopRequireDefault(_Drawingjsx);
 var _Dictjsx = require('./screens/Dict.jsx'); var _Dictjsx2 = _interopRequireDefault(_Dictjsx);
+var _Sitejsx = require('./screens/Site.jsx'); var _Sitejsx2 = _interopRequireDefault(_Sitejsx);
 
 const TABS = [
   { id: 'trans', label: '翻译', icon: '⇄' },
   { id: 'min', label: '纪要', icon: '📝' },
   { id: 'dwg', label: '图纸', icon: '📐' },
-  { id: 'dict', label: '术语', icon: '📚' }
+  { id: 'dict', label: '术语', icon: '📚' },
+  { id: 'site', label: '现场', icon: '🎙' }
 ];
 
  function App() {
@@ -590,6 +592,7 @@ const TABS = [
         , React.createElement('div', { className: 'screen' + (tab === 'min' ? '' : ' hidden'),}, React.createElement(_Minutesjsx2.default, { toast: toast,} ))
         , React.createElement('div', { className: 'screen' + (tab === 'dwg' ? '' : ' hidden'),}, React.createElement(_Drawingjsx2.default, { toast: toast,} ))
         , React.createElement('div', { className: 'screen' + (tab === 'dict' ? '' : ' hidden'),}, React.createElement(_Dictjsx2.default, { toast: toast,} ))
+        , React.createElement('div', { className: 'screen' + (tab === 'site' ? '' : ' hidden'),}, React.createElement(_Sitejsx2.default, { toast: toast,} ))
       )
       , React.createElement('nav', { className: "tabbar",}
         , TABS.map(t => (
@@ -604,7 +607,7 @@ const TABS = [
   );
 } exports.default = App;
 
-}, map: {"./style.css":"style.css","./screens/Translate.jsx":"screens/Translate.jsx","./screens/Minutes.jsx":"screens/Minutes.jsx","./screens/Drawing.jsx":"screens/Drawing.jsx","./screens/Dict.jsx":"screens/Dict.jsx"} };
+}, map: {"./style.css":"style.css","./screens/Translate.jsx":"screens/Translate.jsx","./screens/Minutes.jsx":"screens/Minutes.jsx","./screens/Drawing.jsx":"screens/Drawing.jsx","./screens/Dict.jsx":"screens/Dict.jsx","./screens/Site.jsx":"screens/Site.jsx"} };
 __mods["style.css"] = { fn: function(module, exports, require){ var React = window.React; module.exports = {};
 }, map: {} };
 __mods["screens/Translate.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true}); function _interopRequireDefault(obj) { return obj && obj.__esModule ? obj : { default: obj }; }var _react = require('react');
@@ -6883,6 +6886,180 @@ var _storejs = require('../lib/store.js');
 } exports.default = Dict;
 
 }, map: {"../data/glossary.js":"data/glossary.js","../lib/store.js":"lib/store.js"} };
+__mods["screens/Site.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _react = require('react');
+var _recorderjs = require('../lib/recorder.js');
+var _storejs = require('../lib/store.js');
+
+const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口', '其他'];
+
+ function Site({ toast }) {
+  const recRef = _react.useRef.call(void 0, null);
+  const [recording, setRecording] = _react.useState.call(void 0, false);
+  const [elapsed, setElapsed] = _react.useState.call(void 0, 0);
+  const [marks, setMarks] = _react.useState.call(void 0, []);
+  const [level, setLevel] = _react.useState.call(void 0, 0);
+  const [result, setResult] = _react.useState.call(void 0, null);
+  const [tag, setTag] = _react.useState.call(void 0, '问题');
+  const meterRef = _react.useRef.call(void 0, null);
+  const rafRef = _react.useRef.call(void 0, 0);
+
+  // 电平表：确认麦克风真的收到声（现场最怕"以为在录其实没声音"）
+  async function startMeter(stream) {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const ac = new AC();
+      const src = ac.createMediaStreamSource(stream);
+      const an = ac.createAnalyser();
+      an.fftSize = 512;
+      src.connect(an);
+      const buf = new Uint8Array(an.frequencyBinCount);
+      const tick = () => {
+        an.getByteTimeDomainData(buf);
+        let peak = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const v = Math.abs(buf[i] - 128) / 128;
+          if (v > peak) peak = v;
+        }
+        setLevel(peak);
+        rafRef.current = requestAnimationFrame(tick);
+      };
+      tick();
+      meterRef.current = ac;
+    } catch (e) { /* 电平表失败不影响录音 */ }
+  }
+
+  function stopMeter() {
+    cancelAnimationFrame(rafRef.current);
+    if (meterRef.current) { try { meterRef.current.close(); } catch (e) {} meterRef.current = null; }
+    setLevel(0);
+  }
+
+  async function start() {
+    try {
+      const r = new (0, _recorderjs.SiteRecorder)();
+      await r.start(s => setElapsed(s));
+      recRef.current = r;
+      setRecording(true); setMarks([]); setResult(null); setElapsed(0);
+      if (r.stream) startMeter(r.stream);
+      toast('开始录音（保持屏幕常亮）');
+    } catch (e) {
+      toast(e.message || '无法开始录音');
+    }
+  }
+
+  function mark() {
+    const r = recRef.current;
+    if (!r) return;
+    const m = r.mark('', tag);
+    setMarks(r.marks.slice());
+    toast('已打点 ' + _recorderjs.fmtTime.call(void 0, m.t) + ' · ' + tag);
+  }
+
+  async function stop() {
+    const r = recRef.current;
+    if (!r) return;
+    stopMeter();
+    const res = await r.stop();
+    recRef.current = null;
+    setRecording(false);
+    if (res && res.blob) {
+      const ext = /mp4|aac/.test(res.type) ? 'm4a' : 'webm';
+      const name = '现场录音-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '') + '.' + ext;
+      setResult({ url: URL.createObjectURL(res.blob), name, size: res.blob.size, duration: res.duration });
+      toast('录音完成 ' + _recorderjs.fmtTime.call(void 0, res.duration));
+    }
+  }
+
+  _react.useEffect.call(void 0, () => () => { stopMeter(); if (recRef.current) recRef.current.cancel(); }, []);
+
+  return (
+    React.createElement('div', { className: "screen",}
+      , React.createElement('div', { className: "screen-head",}
+        , React.createElement('h1', null, "现场录音")
+        , React.createElement('div', { className: "sub muted" ,}, "嘈杂环境用 · 录音 + 打点，音频不出手机"    )
+      )
+
+      , React.createElement('div', { className: "card", style: { marginTop: 12, textAlign: 'center', borderColor: recording ? 'var(--danger)' : 'var(--line)' },}
+        , React.createElement('div', { style: { fontSize: 44, fontWeight: 700, fontVariantNumeric: 'tabular-nums', letterSpacing: 1 },}
+          , _recorderjs.fmtTime.call(void 0, elapsed)
+        )
+
+        , recording && (
+          React.createElement(React.Fragment, null
+            , React.createElement('div', { style: { height: 10, background: 'var(--line)', borderRadius: 5, marginTop: 12, overflow: 'hidden' },}
+              , React.createElement('div', { style: { width: Math.min(100, Math.round(level * 160)) + '%', height: '100%', background: level > 0.6 ? 'var(--danger)' : 'var(--accent)', transition: 'width .08s' },} )
+            )
+            , React.createElement('div', { className: "small muted" , style: { marginTop: 6 },}
+              , level < 0.02 ? '几乎没声音——靠近一点或检查麦克风' : level > 0.85 ? '声音过大，可能爆音' : '音量正常'
+            )
+          )
+        )
+
+        , React.createElement('div', { style: { marginTop: 16 },}
+          , !recording
+            ? React.createElement('button', { className: "btn primary" , style: { width: '100%', height: 56, fontSize: 17 }, onClick: start,}, "● 开始录音" )
+            : React.createElement('button', { className: "btn danger" , style: { width: '100%', height: 56, fontSize: 17 }, onClick: stop,}, "■ 停止并保存" )
+        )
+      )
+
+      , recording && (
+        React.createElement('div', { className: "card", style: { marginTop: 12 },}
+          , React.createElement('div', { className: "small muted" , style: { marginBottom: 8 },}, "点一下标签 = 在当前位置打点"  )
+          , React.createElement('div', { className: "chips",}
+            , TAGS.map(t => (
+              React.createElement('button', { key: t, className: 'chip' + (tag === t ? ' on' : ''), onClick: () => { setTag(t); mark(); },}, t)
+            ))
+          )
+          , marks.length > 0 && (
+            React.createElement('div', { style: { marginTop: 10 },}
+              , marks.map((m, i) => (
+                React.createElement('div', { key: i, className: "row", style: { padding: '4px 0' },}
+                  , React.createElement('span', { className: "mono small" , style: { color: 'var(--accent)' },}, _recorderjs.fmtTime.call(void 0, m.t))
+                  , React.createElement('span', { className: "small", style: { marginLeft: 8 },}, m.tag)
+                )
+              ))
+            )
+          )
+        )
+      )
+
+      , result && (
+        React.createElement('div', { className: "card", style: { marginTop: 12 },}
+          , React.createElement('div', { className: "row between" ,}
+            , React.createElement('div', null
+              , React.createElement('strong', null, "录音已保存")
+              , React.createElement('div', { className: "small muted" , style: { marginTop: 2 },}
+                , _recorderjs.fmtTime.call(void 0, result.duration), " · "  , (result.size / 1048576).toFixed(1), "MB"
+              )
+            )
+            , React.createElement('a', { className: "btn sm primary"  , href: result.url, download: result.name,}, "存到文件")
+          )
+          , React.createElement('audio', { controls: true, src: result.url, style: { width: '100%', marginTop: 10 },} )
+          , React.createElement('div', { className: "hint", style: { marginTop: 10 },}, "存到「文件」后，把它发给我，我这边做"
+            , React.createElement('strong', null, "神经网络降噪（arnndn）+ 高通滤波 + 响度归一"   ), "，再转成文字。这比在手机上调均衡器有效得多。"
+          )
+          , marks.length > 0 && (
+            React.createElement('button', { className: "btn sm ghost"  , style: { marginTop: 10 },
+              onClick: () => _storejs.copyText.call(void 0, _recorderjs.marksToText.call(void 0, marks, '现场记录')).then(ok => toast(ok ? '打点清单已复制' : '复制失败')),}, "复制打点清单"
+
+            )
+          )
+        )
+      )
+
+      , React.createElement('div', { className: "card", style: { marginTop: 12 },}
+        , React.createElement('strong', { style: { fontSize: 15 },}, "现场使用的三条硬提醒")
+        , React.createElement('div', { className: "small", style: { marginTop: 8, lineHeight: 1.8 },}, "1. "
+           , React.createElement('strong', null, "不要锁屏、不要切到别的 App" ), "——iOS 会让网页录音直接中断（系统限制，绕不过）。" , React.createElement('br', null ), "2. 手机放在"
+           , React.createElement('strong', null, "离嘴 30cm 以内"  ), "，或外接领夹麦，噪声下这比任何软件都管用。", React.createElement('br', null ), "3. AirPods 轻点两下的手势"
+            , React.createElement('strong', null, "只能唤醒 Siri" ), "，网页拿不到这个事件；但可以让 Siri 打开「语音备忘录」录音，AirPods 的麦离嘴更近，录出来反而更干净。"
+        )
+      )
+    )
+  );
+} exports.default = Site;
+
+}, map: {"../lib/recorder.js":"lib/recorder.js","../lib/store.js":"lib/store.js"} };
 var __App = __require("App.jsx").default;
 window.ReactDOM.createRoot(document.getElementById("root")).render(window.React.createElement(__App));
   }catch(e){

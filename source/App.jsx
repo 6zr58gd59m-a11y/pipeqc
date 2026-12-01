@@ -4,12 +4,14 @@ import Translate from './screens/Translate.jsx';
 import Minutes from './screens/Minutes.jsx';
 import Drawing from './screens/Drawing.jsx';
 import Dict from './screens/Dict.jsx';
+import Site from './screens/Site.jsx';
 
 const TABS = [
   { id: 'trans', label: '翻译', icon: '⇄' },
   { id: 'min', label: '纪要', icon: '📝' },
   { id: 'dwg', label: '图纸', icon: '📐' },
-  { id: 'dict', label: '术语', icon: '📚' }
+  { id: 'dict', label: '术语', icon: '📚' },
+  { id: 'site', label: '现场', icon: '🎙' }
 ];
 
 export default function App() {
@@ -33,6 +35,7 @@ export default function App() {
         <div className={'screen' + (tab === 'min' ? '' : ' hidden')}><Minutes toast={toast} /></div>
         <div className={'screen' + (tab === 'dwg' ? '' : ' hidden')}><Drawing toast={toast} /></div>
         <div className={'screen' + (tab === 'dict' ? '' : ' hidden')}><Dict toast={toast} /></div>
+        <div className={'screen' + (tab === 'site' ? '' : ' hidden')}><Site toast={toast} /></div>
       </div>
       <nav className="tabbar">
         {TABS.map(t => (
