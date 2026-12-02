@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { SiteRecorder, fmtTime, marksToText, discardPersisted } from '../lib/recorder.js';
 import { copyText } from '../lib/store.js';
-import { denoiseBlob, estimateDenoiseMB } from '../lib/denoise.js';
+import { denoiseBlob, denoisePlan } from '../lib/denoise.js';
 import { dlog } from '../lib/diag.js';
 import { pendingSessions, loadSession, dropSession, sweepOld } from '../lib/recstore.js';
 
@@ -23,6 +23,7 @@ export default function Site({ toast }) {
   const [dnBusy, setDnBusy] = useState(false);
   const [dnStatus, setDnStatus] = useState('');
   const [dnPct, setDnPct] = useState(0);
+  const [dnChunkLine, setDnChunkLine] = useState('');
   const [clean, setClean] = useState(null);
   const [pending, setPending] = useState(null);
   const [importing, setImporting] = useState(false);
@@ -260,33 +261,36 @@ export default function Site({ toast }) {
     toast('已删除');
   }
 
+  // 降噪：长录音在内部自动切片、逐片处理，再自动拼成一条，用户不用自己拆
   async function denoise() {
     if (!blobRef.current) return;
-    // 长音频整段降噪要吃掉几百 MB 内存，手机上会被系统直接杀掉，先说清楚再动手
     const durSec = (result && result.duration) || 0;
-    if (durSec > 600) {
-      const mb = estimateDenoiseMB(durSec);
-      const hard = durSec > 1200;
-      const msg = '这段 ' + fmtTime(durSec) + '，整段降噪要占约 ' + mb + 'MB 内存。\n\n'
-        + (hard
-          ? '这么长这台手机多半撑不住，会在中途把页面杀掉。建议先在语音备忘录里裁剪/拆成 10 分钟以内的几段，再分别导入。\n\n仍然要试一次吗？'
-          : '可能要等一会儿，也可能被系统中断。\n\n继续吗？');
-      if (!confirm(msg)) return;
-    }
+    const plan = denoisePlan(durSec);
     setDnBusy(true); setDnStatus('准备…'); setDnPct(2);
+    setDnChunkLine(durSec > plan.chunkSec
+      ? '共 ' + plan.chunks + ' 段（每段 ' + plan.chunkSec + ' 秒，自动切/自动拼）'
+      : '');
     try {
       const r = await denoiseBlob(blobRef.current, {
         onStatus: m => setDnStatus(m),
-        onProgress: p => setDnPct(Math.round(p * 100))
+        onProgress: p => setDnPct(Math.round(p * 100)),
+        onChunk: c => setDnChunkLine(
+          '第 ' + c.index + '/' + c.total + ' 段 · 已处理 ' + fmtTime(c.doneSec) + ' / ' + fmtTime(Math.round(durSec))
+        )
       });
       setClean(r);
-      dlog('denoise.ok', { before: r.before.toFixed(4), after: r.after.toFixed(4), gain: r.gain.toFixed(2) });
-      toast('降噪完成，可以对比试听');
+      dlog('denoise.ok', {
+        before: r.before.toFixed(4), after: r.after.toFixed(4),
+        gain: r.gain.toFixed(2), chunks: r.chunks, voiced: r.voiced.toFixed(2)
+      });
+      toast(r.chunks > 1
+        ? '降噪完成 · ' + r.chunks + ' 段已自动拼好，可以试听'
+        : '降噪完成，可以对比试听');
     } catch (e) {
       dlog('denoise.fail', String(e && e.message || e));
       toast(e.message || '降噪失败');
     } finally {
-      setDnBusy(false); setDnStatus(''); setDnPct(0);
+      setDnBusy(false); setDnStatus(''); setDnPct(0); setDnChunkLine('');
     }
   }
 
@@ -347,7 +351,7 @@ export default function Site({ toast }) {
         <h1>现场录音</h1>
         <div className="sub muted">嘈杂环境用 · 录音 + 打点，音频不出手机</div>
         <div className="small muted" style={{ marginTop: 6, fontVariantNumeric: 'tabular-nums' }}>
-          版本 <strong>2026-12-02A</strong> · 含语音备忘录导入
+          版本 <strong>2026-12-02B</strong> · 长录音自动分片降噪
         </div>
       </div>
 
@@ -458,6 +462,9 @@ export default function Site({ toast }) {
             </button>
           </div>
           {dnBusy && dnPct > 0 && <div className="progress" style={{ marginTop: 8 }}><i style={{ width: dnPct + '%' }} /></div>}
+          {dnBusy && dnChunkLine && (
+            <div className="small muted" style={{ marginTop: 6, fontVariantNumeric: 'tabular-nums' }}>{dnChunkLine}</div>
+          )}
 
           {clean && (
             <div style={{ marginTop: 12 }}>
@@ -467,6 +474,7 @@ export default function Site({ toast }) {
                 <button className="btn sm primary" onClick={saveClean}>存降噪版</button>
                 <span className="small muted" style={{ alignSelf: 'center' }}>
                   增益 {clean.gain.toFixed(1)}× · 底噪 {(clean.before * 100).toFixed(1)}% → {(clean.after * 100).toFixed(1)}%
+                  {clean.chunks > 1 ? ' · ' + clean.chunks + ' 段自动拼接' : ''}
                 </span>
               </div>
             </div>
@@ -503,7 +511,8 @@ export default function Site({ toast }) {
           1. 语音备忘录里<strong>锁屏、切 App 都照录</strong>，20 分钟以上用它最稳。<br />
           2. 录完点那条录音 → <strong>分享</strong> → <strong>存储到文件</strong>（存到「我的 iPhone」哪都行）。<br />
           3. 回到这一页 → <strong>📥 导入语音备忘录的录音</strong> → 选刚存的那个 .m4a。<br />
-          4. 导入后：<strong>🧠 神经网络降噪</strong>压掉现场噪声 → <strong>存到文件</strong>存降噪版 → 发我做文字稿。
+          4. 导入后：<strong>🧠 神经网络降噪</strong>压掉现场噪声 → <strong>存到文件</strong>存降噪版 → 发我做文字稿。<br />
+          5. 再长也不用自己裁：降噪会<strong>自动切成 20 秒一段逐段处理，处理完自动拼回一条</strong>，你只管点一次。降噪期间把页面留在前台、别锁屏。
         </div>
       </div>
 
