@@ -3420,6 +3420,21 @@ __mods["data/templates.js"] = { fn: function(module, exports, require){ var Reac
 
 }, map: {} };
 __mods["lib/recorder.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 现场记录：录音 + 打点（不依赖语音识别，噪声环境下靠录音回听 + 结构化标记）
+//
+// 三条硬约束（都是踩过的坑）：
+// 1. stop() 绝不无限等待。MediaRecorder 被 iOS 掐断后状态已是 inactive，再调 stop()
+//    会抛错、而 onstop 早就在掐断那一刻烧掉了 —— 旧代码 await 一个永不再来的事件，
+//    按钮点下去毫无反应，24 分钟音频锁死在内存里出不来。
+// 2. 每一片立刻写 IndexedDB。页面被杀 / 刷新 / 崩溃，已录部分还能捞回来。
+// 3. 麦克风被系统收回要立刻知道（track.onended / rec.onerror），不能默默地继续计时。
+
+var _recstorejs = require('./recstore.js');
+
+const MIME_CANDIDATES = ['audio/mp4', 'audio/aac', 'audio/webm;codecs=opus', 'audio/webm'];
+
+function sleep(ms) {
+  return new Promise(res => setTimeout(res, ms));
+}
 
  class SiteRecorder {
   constructor() {
@@ -3428,61 +3443,192 @@ __mods["lib/recorder.js"] = { fn: function(module, exports, require){ var React 
     this.chunks = [];
     this.marks = [];
     this.startedAt = 0;
+    this.lastChunkAt = 0;
     this.timer = null;
+    this.sid = '';
+    this.seq = 0;
+    this.dead = false;
+    this.deadReason = '';
+    this.mime = '';
+    this.persistFails = 0;
+    this.onDead = null;
   }
 
   static supported() {
     return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
   }
 
-  async start(onTick) {
+  async start(onTick, onDead) {
     if (!SiteRecorder.supported()) throw new Error('这台设备不支持网页录音');
+
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     });
-    const types = ['audio/mp4', 'audio/aac', 'audio/webm;codecs=opus', 'audio/webm'];
+
+    const track = this.stream.getAudioTracks()[0];
+    if (!track) throw new Error('没有拿到麦克风音轨');
+
     let mime = '';
-    for (const t of types) if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) { mime = t; break; }
+    for (const t of MIME_CANDIDATES) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) { mime = t; break; }
+    }
+
     this.rec = new MediaRecorder(this.stream, mime ? { mimeType: mime } : undefined);
+    this.mime = this.rec.mimeType || mime || 'audio/mp4';
     this.chunks = [];
     this.marks = [];
+    this.seq = 0;
+    this.dead = false;
+    this.deadReason = '';
+    this.persistFails = 0;
     this.startedAt = Date.now();
-    this.rec.ondataavailable = e => { if (e.data && e.data.size) this.chunks.push(e.data); };
+    this.lastChunkAt = this.startedAt;
+    this.sid = 'r' + this.startedAt.toString(36) + Math.random().toString(36).slice(2, 5);
+    this.onDead = onDead || null;
+
+    // 分片：进内存的同时进磁盘
+    this.rec.ondataavailable = e => {
+      if (!e.data || !e.data.size) return;
+      this.chunks.push(e.data);
+      this.lastChunkAt = Date.now();
+      const seq = this.seq++;
+      _recstorejs.putChunk.call(void 0, this.sid, seq, e.data).then(ok => { if (!ok) this.persistFails++; });
+    };
+
+    this.rec.onerror = e => {
+      this.kill('录音器报错：' + ((e && e.error && e.error.name) || '未知'));
+    };
+
+    // iOS 掐断麦克风的三种表现，抓到任意一个都要立刻收摊
+    track.onended = () => this.kill('麦克风被系统收回（锁屏 / 来电 / 切到别的 App）');
+    track.onmute = () => {
+      // onmute 有时是短暂的，给 3 秒观察期，还是断的就认死
+      setTimeout(() => {
+        if (this.dead || !this.rec) return;
+        if (track.readyState === 'ended' || track.muted) this.kill('麦克风被静音（系统中断）');
+      }, 3000);
+    };
+
     this.rec.start(1000);
+    _recstorejs.setMeta.call(void 0, this.sid, {
+      startedAt: this.startedAt,
+      mime: this.mime,
+      state: 'recording',
+      marks: []
+    });
+
     if (onTick) this.timer = setInterval(() => onTick(this.elapsed()), 500);
     return this;
   }
 
-  elapsed() { return this.startedAt ? (Date.now() - this.startedAt) / 1000 : 0; }
+  elapsed() {
+    if (!this.startedAt) return 0;
+    const end = this.dead ? this.lastChunkAt : Date.now();
+    return Math.max(0, (end - this.startedAt) / 1000);
+  }
 
-  // 打点：记时间 + 文字 + 标签
+  // 麦克风死了：标记 + 通知界面（界面负责停止并保住已有分片）
+  kill(reason) {
+    if (this.dead) return;
+    this.dead = true;
+    this.deadReason = reason || '麦克风中断';
+    if (this.onDead) {
+      try { this.onDead(this.deadReason); } catch (e) {}
+    }
+  }
+
+  isAlive() {
+    if (this.dead) return false;
+    if (!this.rec) return false;
+    if (this.rec.state === 'inactive') return false;
+    const track = this.stream && this.stream.getAudioTracks()[0];
+    if (track && track.readyState === 'ended') return false;
+    return true;
+  }
+
   mark(text, tag) {
     const m = { t: this.elapsed(), text: (text || '').trim(), tag: tag || '' };
     this.marks.push(m);
+    _recstorejs.setMeta.call(void 0, this.sid, { marks: this.marks.slice() });
     return m;
   }
 
-  async stop() {
-    if (this.timer) { clearInterval(this.timer); this.timer = null; }
-    const rec = this.rec;
-    if (!rec) return null;
-    const done = new Promise(res => { rec.onstop = () => res(); });
-    try { rec.stop(); } catch (e) {}
-    await done;
-    try { this.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
-    const type = rec.mimeType || 'audio/mp4';
-    const blob = new Blob(this.chunks, { type });
-    this.rec = null; this.stream = null;
-    return { blob, type, duration: this.elapsed(), marks: this.marks.slice() };
+  // 随时可以把已收到的分片打成一个 blob（不用停录）
+  snapshot() {
+    if (!this.chunks.length) return null;
+    return new Blob(this.chunks, { type: this.mime || 'audio/mp4' });
   }
 
+  // 停止：无论录音器处于什么状态，都在 3 秒内返回一个 blob（可能不完整，但不是 null）
+  async stop() {
+    if (this.timer) { clearInterval(this.timer); this.timer = null; }
+
+    const rec = this.rec;
+    const hadChunks = this.chunks.slice();
+
+    if (!rec) {
+      const blob = hadChunks.length ? new Blob(hadChunks, { type: this.mime || 'audio/mp4' }) : null;
+      return blob ? this.finish(blob, false, '录音器已不存在，用内存里的分片拼出来') : null;
+    }
+
+    const stateBefore = rec.state;
+    let gotStop = false;
+
+    if (stateBefore !== 'inactive') {
+      const done = new Promise(res => { rec.onstop = () => res(); });
+      try { rec.stop(); } catch (e) { /* 已经被掐断，忽略 */ }
+      // 关键：最多等 3 秒。等不到就用已有分片拼——绝不无限 await
+      gotStop = await Promise.race([done.then(() => true), sleep(3000).then(() => false)]);
+    }
+
+    try { this.stream && this.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+
+    this.rec = null;
+    this.stream = null;
+
+    const chunks = this.chunks.length ? this.chunks : hadChunks;
+    if (!chunks.length) return null;
+
+    const blob = new Blob(chunks, { type: this.mime || 'audio/mp4' });
+    const partial = !gotStop || stateBefore === 'inactive';
+    const why = partial
+      ? (this.deadReason || (stateBefore === 'inactive' ? '录音器当时已停止（可能被系统中断）' : '等待停止超时'))
+      : '';
+    return this.finish(blob, partial, why);
+  }
+
+  finish(blob, partial, why) {
+    const duration = this.elapsed();
+    _recstorejs.setMeta.call(void 0, this.sid, {
+      state: 'stopped',
+      endedAt: this.startedAt + duration * 1000,
+      marks: this.marks.slice(),
+      bytes: blob.size
+    });
+    return {
+      blob,
+      type: this.mime || 'audio/mp4',
+      duration,
+      marks: this.marks.slice(),
+      partial: !!partial,
+      note: why || '',
+      sid: this.sid
+    };
+  }
+
+  // 放弃：只松手，不删盘上的分片（留着能救）
   cancel() {
     if (this.timer) { clearInterval(this.timer); this.timer = null; }
     try { if (this.rec && this.rec.state !== 'inactive') this.rec.stop(); } catch (e) {}
     try { if (this.stream) this.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
-    this.rec = null; this.stream = null;
+    this.rec = null;
+    this.stream = null;
   }
 } exports.SiteRecorder = SiteRecorder;
+
+ async function discardPersisted(sid) {
+  if (sid) await _recstorejs.dropSession.call(void 0, sid);
+} exports.discardPersisted = discardPersisted;
 
  function fmtTime(sec) {
   const s = Math.max(0, Math.round(sec || 0));
@@ -3498,6 +3644,167 @@ __mods["lib/recorder.js"] = { fn: function(module, exports, require){ var React 
   }
   return L.join('\n');
 } exports.marksToText = marksToText;
+
+}, map: {"./recstore.js":"lib/recstore.js"} };
+__mods["lib/recstore.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 录音分片即时落盘（IndexedDB）
+// 目的：每秒一片写进本地库，页面被杀 / 刷新 / 崩溃也能把已录的部分捞回来。
+// 以前分片只存在 JS 内存数组里，页面一重载就全没了。
+
+const DB_NAME = 'pipeqc-rec.v1';
+const CHUNKS = 'chunks';
+const META = 'meta';
+
+let dbPromise = null;
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    let req;
+    try { req = indexedDB.open(DB_NAME, 1); } catch (e) { reject(e); return; }
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(CHUNKS)) {
+        const s = db.createObjectStore(CHUNKS, { keyPath: 'id', autoIncrement: true });
+        s.createIndex('sid', 'sid', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(META)) {
+        db.createObjectStore(META, { keyPath: 'sid' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function db() {
+  if (!dbPromise) {
+    dbPromise = openDb().catch(e => { dbPromise = null; throw e; });
+  }
+  return dbPromise;
+}
+
+function run(store, mode, fn) {
+  return db().then(d => new Promise((resolve, reject) => {
+    const t = d.transaction(store, mode);
+    let out;
+    const req = fn(t.objectStore(store));
+    if (req) req.onsuccess = () => { out = req.result; };
+    t.oncomplete = () => resolve(out);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  }));
+}
+
+// 写入一片。失败只吞掉，不能因为存储问题把录音主流程打断。
+ async function putChunk(sid, seq, blob) {
+  try {
+    await run(CHUNKS, 'readwrite', s => s.add({ sid, seq, size: blob.size, blob }));
+    return true;
+  } catch (e) {
+    return false;
+  }
+} exports.putChunk = putChunk;
+
+ async function setMeta(sid, patch) {
+  try {
+    const old = await getMeta(sid);
+    const next = Object.assign({ sid }, old || {}, patch);
+    await run(META, 'readwrite', s => s.put(next));
+    return next;
+  } catch (e) {
+    return null;
+  }
+} exports.setMeta = setMeta;
+
+ async function getMeta(sid) {
+  try {
+    return await run(META, 'readonly', s => s.get(sid));
+  } catch (e) {
+    return null;
+  }
+} exports.getMeta = getMeta;
+
+ async function allMeta() {
+  try {
+    const rows = await run(META, 'readonly', s => s.getAll());
+    return Array.isArray(rows) ? rows : [];
+  } catch (e) {
+    return [];
+  }
+} exports.allMeta = allMeta;
+
+ async function chunksOf(sid) {
+  try {
+    const rows = await run(CHUNKS, 'readonly', s => s.index('sid').getAll(IDBKeyRange.only(sid)));
+    const list = Array.isArray(rows) ? rows : [];
+    list.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+    return list;
+  } catch (e) {
+    return [];
+  }
+} exports.chunksOf = chunksOf;
+
+ async function bytesOf(sid) {
+  const list = await chunksOf(sid);
+  return list.reduce((n, r) => n + (r.size || 0), 0);
+} exports.bytesOf = bytesOf;
+
+ async function countOf(sid) {
+  const list = await chunksOf(sid);
+  return list.length;
+} exports.countOf = countOf;
+
+// 未完成的录音：录到一半、还没导出成文件的那些
+ async function pendingSessions() {
+  const metas = await allMeta();
+  const out = [];
+  for (const m of metas) {
+    if (m.state !== 'recording' && m.state !== 'stopped') continue;
+    const bytes = await bytesOf(m.sid);
+    if (!bytes) continue;
+    out.push(Object.assign({}, m, { bytes }));
+  }
+  out.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+  return out;
+} exports.pendingSessions = pendingSessions;
+
+ async function loadSession(sid) {
+  const meta = await getMeta(sid);
+  const rows = await chunksOf(sid);
+  if (!rows.length) return null;
+  const type = (meta && meta.mime) || 'audio/mp4';
+  const blob = new Blob(rows.map(r => r.blob), { type });
+  const startedAt = (meta && meta.startedAt) || 0;
+  const endedAt = (meta && meta.endedAt) || 0;
+  const duration = startedAt ? Math.max(0, ((endedAt || Date.now()) - startedAt) / 1000) : 0;
+  return { blob, type, duration, marks: (meta && meta.marks) || [], meta };
+} exports.loadSession = loadSession;
+
+ async function dropSession(sid) {
+  try {
+    const rows = await chunksOf(sid);
+    await db().then(d => new Promise((resolve, reject) => {
+      const t = d.transaction([CHUNKS, META], 'readwrite');
+      const cs = t.objectStore(CHUNKS);
+      rows.forEach(r => cs.delete(r.id));
+      t.objectStore(META).delete(sid);
+      t.oncomplete = resolve;
+      t.onerror = () => reject(t.error);
+    }));
+    return true;
+  } catch (e) {
+    return false;
+  }
+} exports.dropSession = dropSession;
+
+// 清掉太老的残留（超过 3 天），避免占地方
+ async function sweepOld(maxAgeMs) {
+  const age = maxAgeMs || 3 * 24 * 3600 * 1000;
+  const metas = await allMeta();
+  const now = Date.now();
+  for (const m of metas) {
+    if (!m.startedAt || now - m.startedAt > age) await dropSession(m.sid);
+  }
+} exports.sweepOld = sweepOld;
 
 }, map: {} };
 __mods["screens/Drawing.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _react = require('react');
@@ -6056,26 +6363,37 @@ var _recorderjs = require('../lib/recorder.js');
 var _storejs = require('../lib/store.js');
 var _denoisejs = require('../lib/denoise.js');
 var _diagjs = require('../lib/diag.js');
+var _recstorejs = require('../lib/recstore.js');
 
 const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口', '其他'];
+const SILENT_WARN_MS = 20000;
 
  function Site({ toast }) {
   const recRef = _react.useRef.call(void 0, null);
+  const stopRef = _react.useRef.call(void 0, null);
   const [recording, setRecording] = _react.useState.call(void 0, false);
   const [elapsed, setElapsed] = _react.useState.call(void 0, 0);
   const [marks, setMarks] = _react.useState.call(void 0, []);
   const [level, setLevel] = _react.useState.call(void 0, 0);
+  const [pieces, setPieces] = _react.useState.call(void 0, 0);
+  const [silentFor, setSilentFor] = _react.useState.call(void 0, 0);
+  const [micDead, setMicDead] = _react.useState.call(void 0, '');
   const [result, setResult] = _react.useState.call(void 0, null);
   const [tag, setTag] = _react.useState.call(void 0, '问题');
   const [dnBusy, setDnBusy] = _react.useState.call(void 0, false);
   const [dnStatus, setDnStatus] = _react.useState.call(void 0, '');
   const [dnPct, setDnPct] = _react.useState.call(void 0, 0);
   const [clean, setClean] = _react.useState.call(void 0, null);
+  const [pending, setPending] = _react.useState.call(void 0, null);
+  const [importing, setImporting] = _react.useState.call(void 0, false);
   const blobRef = _react.useRef.call(void 0, null);
+  const audioInputRef = _react.useRef.call(void 0, null);
   const meterRef = _react.useRef.call(void 0, null);
   const rafRef = _react.useRef.call(void 0, 0);
+  const silentSince = _react.useRef.call(void 0, 0);
+  const sidRef = _react.useRef.call(void 0, '');
 
-  // 电平表：确认麦克风真的收到声（现场最怕"以为在录其实没声音"）
+  // 电平表：确认麦克风真的收到声。同时当无声看门狗用。
   async function startMeter(stream) {
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -6093,6 +6411,13 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
           if (v > peak) peak = v;
         }
         setLevel(peak);
+        if (peak < 0.01) {
+          if (!silentSince.current) silentSince.current = Date.now();
+          setSilentFor(Math.round((Date.now() - silentSince.current) / 1000));
+        } else {
+          silentSince.current = 0;
+          setSilentFor(0);
+        }
         rafRef.current = requestAnimationFrame(tick);
       };
       tick();
@@ -6103,20 +6428,56 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
   function stopMeter() {
     cancelAnimationFrame(rafRef.current);
     if (meterRef.current) { try { meterRef.current.close(); } catch (e) {} meterRef.current = null; }
-    setLevel(0);
+    silentSince.current = 0;
+    setLevel(0); setSilentFor(0);
   }
+
+  // 打开就查：有没有上次没导出成文件的录音躺在盘上
+  _react.useEffect.call(void 0, () => {
+    let alive = true;
+    (async () => {
+      await _recstorejs.sweepOld.call(void 0, );
+      const list = await _recstorejs.pendingSessions.call(void 0, );
+      if (!alive) return;
+      if (list.length) {
+        const top = list[0];
+        const dur = top.endedAt && top.startedAt ? (top.endedAt - top.startedAt) / 1000 : 0;
+        setPending({ sid: top.sid, bytes: top.bytes, duration: dur, startedAt: top.startedAt, state: top.state });
+        _diagjs.dlog.call(void 0, 'site.pending', { sid: top.sid, bytes: top.bytes, state: top.state });
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
 
   async function start() {
     try {
       const r = new (0, _recorderjs.SiteRecorder)();
-      await r.start(s => setElapsed(s));
+      await r.start(
+        s => {
+          setElapsed(s);
+          setPieces(r.seq);
+        },
+        reason => onDead(reason)
+      );
       recRef.current = r;
-      setRecording(true); setMarks([]); setResult(null); setElapsed(0);
+      sidRef.current = r.sid;
+      setRecording(true); setMarks([]); setResult(null); setClean(null); setElapsed(0);
+      setMicDead(''); setPieces(0);
       if (r.stream) startMeter(r.stream);
-      toast('开始录音（保持屏幕常亮）');
+      _diagjs.dlog.call(void 0, 'site.start', { sid: r.sid, mime: r.mime });
+      toast('开始录音（已开启逐片备份）');
     } catch (e) {
+      _diagjs.dlog.call(void 0, 'site.start.fail', String(e && e.message || e));
       toast(e.message || '无法开始录音');
     }
+  }
+
+  // 麦克风被系统掐断：立刻收摊，把已有分片拼成文件，别让用户的录音烂在内存里
+  function onDead(reason) {
+    _diagjs.dlog.call(void 0, 'site.dead', reason);
+    setMicDead(reason);
+    toast(reason + ' · 已自动停止并保存');
+    if (stopRef.current) stopRef.current();
   }
 
   function mark() {
@@ -6131,16 +6492,120 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
     const r = recRef.current;
     if (!r) return;
     stopMeter();
-    const res = await r.stop();
+    let res = null;
+    try {
+      res = await r.stop();
+    } catch (e) {
+      _diagjs.dlog.call(void 0, 'site.stop.fail', String(e && e.message || e));
+      toast('停止时出错：' + (e && e.message || e));
+    }
     recRef.current = null;
     setRecording(false);
     if (res && res.blob) {
       const ext = /mp4|aac/.test(res.type) ? 'm4a' : 'webm';
       const name = '现场录音-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '') + '.' + ext;
       blobRef.current = res.blob;
+      sidRef.current = res.sid || sidRef.current;
       setClean(null);
-      setResult({ url: URL.createObjectURL(res.blob), name, size: res.blob.size, duration: res.duration });
-      toast('录音完成 ' + _recorderjs.fmtTime.call(void 0, res.duration));
+      setResult({
+        url: URL.createObjectURL(res.blob),
+        name,
+        size: res.blob.size,
+        duration: res.duration,
+        partial: res.partial,
+        note: res.note
+      });
+      _diagjs.dlog.call(void 0, 'site.stop.ok', { size: res.blob.size, dur: Math.round(res.duration), partial: !!res.partial });
+      toast(res.partial ? '录音已保住（' + _recorderjs.fmtTime.call(void 0, res.duration) + '，可能不完整）' : '录音完成 ' + _recorderjs.fmtTime.call(void 0, res.duration));
+    } else {
+      _diagjs.dlog.call(void 0, 'site.stop.empty', '没有分片');
+      toast('这段没有拿到音频数据');
+    }
+  }
+  stopRef.current = stop;
+
+  // 恢复盘上的残留录音
+  async function recover() {
+    if (!pending) return;
+    const s = await _recstorejs.loadSession.call(void 0, pending.sid);
+    if (!s) { toast('盘上数据已损坏'); return; }
+    const ext = /mp4|aac/.test(s.type) ? 'm4a' : 'webm';
+    const when = new Date(s.meta && s.meta.startedAt || Date.now()).toISOString().slice(0, 16).replace(/[:T]/g, '');
+    blobRef.current = s.blob;
+    sidRef.current = pending.sid;
+    setClean(null);
+    setResult({
+      url: URL.createObjectURL(s.blob),
+      name: '现场录音-' + when + '-' + ext + '.' + ext,
+      size: s.blob.size,
+      duration: s.duration,
+      recovered: true
+    });
+    setMarks(s.marks || []);
+    setPending(null);
+    _diagjs.dlog.call(void 0, 'site.recover.ok', { sid: pending.sid, size: s.blob.size });
+    toast('已恢复 ' + _recorderjs.fmtTime.call(void 0, s.duration));
+  }
+
+  async function forgetPending() {
+    if (!pending) return;
+    await _recstorejs.dropSession.call(void 0, pending.sid);
+    setPending(null);
+    toast('已丢弃这段残留');
+  }
+
+  // 存到文件：iOS 上 <a download> 在 WebView 里经常没反应，优先走分享面板
+  async function saveToFiles() {
+    if (!blobRef.current || !result) return;
+    const file = new File([blobRef.current], result.name, { type: blobRef.current.type || 'audio/mp4' });
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: '现场录音' });
+        toast('已打开分享面板，选「存储到文件」');
+        return;
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      _diagjs.dlog.call(void 0, 'site.share.fail', String(e && e.message || e));
+    }
+    try {
+      const a = document.createElement('a');
+      a.href = result.url;
+      a.download = result.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast('已尝试下载；没反应就点播放器右上角共享');
+    } catch (e) {
+      toast('保存失败，长按播放器试试');
+    }
+  }
+
+  // 存降噪版：同样优先走分享面板（<a download> 在 iOS WebView 里经常没反应）
+  async function saveClean() {
+    if (!clean || !clean.blob) return;
+    const name = ((result && result.name) || 'record').replace(/\.\w+$/, '') + '-降噪.wav';
+    const file = new File([clean.blob], name, { type: 'audio/wav' });
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: '降噪版录音' });
+        toast('已打开分享面板，选「存储到文件」');
+        return;
+      }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      _diagjs.dlog.call(void 0, 'site.shareclean.fail', String(e && e.message || e));
+    }
+    try {
+      const a = document.createElement('a');
+      a.href = clean.url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast('已尝试下载；没反应就长按播放器');
+    } catch (e) {
+      toast('保存失败，长按播放器试试');
     }
   }
 
@@ -6148,13 +6613,26 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
     try { if (result && result.url) URL.revokeObjectURL(result.url); } catch (e) {}
     try { if (clean && clean.url) URL.revokeObjectURL(clean.url); } catch (e) {}
     blobRef.current = null;
-    setResult(null); setClean(null); setMarks([]); setElapsed(0);
+    const sid = sidRef.current;
+    if (sid) { _recstorejs.dropSession.call(void 0, sid); sidRef.current = ''; }
+    setResult(null); setClean(null); setMarks([]); setElapsed(0); setMicDead('');
     _diagjs.dlog.call(void 0, 'site.discard', '已删除本次录音');
     toast('已删除');
   }
 
   async function denoise() {
     if (!blobRef.current) return;
+    // 长音频整段降噪要吃掉几百 MB 内存，手机上会被系统直接杀掉，先说清楚再动手
+    const durSec = (result && result.duration) || 0;
+    if (durSec > 600) {
+      const mb = _denoisejs.estimateDenoiseMB.call(void 0, durSec);
+      const hard = durSec > 1200;
+      const msg = '这段 ' + _recorderjs.fmtTime.call(void 0, durSec) + '，整段降噪要占约 ' + mb + 'MB 内存。\n\n'
+        + (hard
+          ? '这么长这台手机多半撑不住，会在中途把页面杀掉。建议先在语音备忘录里裁剪/拆成 10 分钟以内的几段，再分别导入。\n\n仍然要试一次吗？'
+          : '可能要等一会儿，也可能被系统中断。\n\n继续吗？');
+      if (!confirm(msg)) return;
+    }
     setDnBusy(true); setDnStatus('准备…'); setDnPct(2);
     try {
       const r = await _denoisejs.denoiseBlob.call(void 0, blobRef.current, {
@@ -6172,6 +6650,55 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
     }
   }
 
+  // 读音频时长：只读元数据，不解码整段（24 分钟的 m4a 也很快）
+  function probeDuration(url) {
+    return new Promise(res => {
+      let done = false;
+      const fin = v => { if (!done) { done = true; res(v); } };
+      try {
+        const a = document.createElement('audio');
+        a.preload = 'metadata';
+        a.onloadedmetadata = () => fin(isFinite(a.duration) ? a.duration : 0);
+        a.onerror = () => fin(0);
+        setTimeout(() => fin(0), 8000);
+        a.src = url;
+      } catch (e) { fin(0); }
+    });
+  }
+
+  // 从「文件」导入：语音备忘录／录音笔／微信转存过来的音频都走这里
+  async function onPickAudio(e) {
+    const files = Array.from((e.target && e.target.files) || []);
+    if (e.target) e.target.value = '';
+    if (!files.length) return;
+    const file = files[0];
+    if (files.length > 1) toast('一次处理一个，先导入第一个');
+    setImporting(true);
+    try {
+      if (result && result.url) { try { URL.revokeObjectURL(result.url); } catch (err) {} }
+      if (clean && clean.url) { try { URL.revokeObjectURL(clean.url); } catch (err) {} }
+      const url = URL.createObjectURL(file);
+      const dur = await probeDuration(url);
+      blobRef.current = file;
+      sidRef.current = '';
+      setClean(null); setMarks([]); setElapsed(0); setMicDead('');
+      setResult({
+        url,
+        name: file.name || ('导入录音-' + Date.now() + '.m4a'),
+        size: file.size,
+        duration: dur,
+        imported: true
+      });
+      _diagjs.dlog.call(void 0, 'site.pickfile', { name: file.name, size: file.size, dur: Math.round(dur) });
+      toast('已导入 ' + _recorderjs.fmtTime.call(void 0, dur) + ' · 可以降噪或存到文件');
+    } catch (err) {
+      _diagjs.dlog.call(void 0, 'site.pickfile.fail', String(err && err.message || err));
+      toast('导入失败：' + (err && err.message || err));
+    } finally {
+      setImporting(false);
+    }
+  }
+
   _react.useEffect.call(void 0, () => () => { stopMeter(); if (recRef.current) recRef.current.cancel(); }, []);
 
   return (
@@ -6179,6 +6706,23 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
       , React.createElement('div', { className: "screen-head",}
         , React.createElement('h1', null, "现场录音")
         , React.createElement('div', { className: "sub muted" ,}, "嘈杂环境用 · 录音 + 打点，音频不出手机"    )
+        , React.createElement('div', { className: "small muted" , style: { marginTop: 6, fontVariantNumeric: 'tabular-nums' },}, "版本 "
+           , React.createElement('strong', null, "2026-12-02A"), " · 含语音备忘录导入"
+        )
+      )
+
+      , pending && (
+        React.createElement('div', { className: "card", style: { marginTop: 12, borderColor: 'var(--accent)' },}
+          , React.createElement('strong', { style: { fontSize: 15 },}, "发现一段没有导出的录音")
+          , React.createElement('div', { className: "small muted" , style: { marginTop: 4 },}
+            , pending.duration > 0 ? _recorderjs.fmtTime.call(void 0, pending.duration) + ' · ' : ''
+            , (pending.bytes / 1048576).toFixed(1), "MB · 已存在手机本地，可以救回来"
+          )
+          , React.createElement('div', { className: "row wrap" , style: { marginTop: 10 },}
+            , React.createElement('button', { className: "btn sm primary"  , onClick: recover,}, "恢复成文件")
+            , React.createElement('button', { className: "btn sm ghost"  , style: { marginLeft: 8 }, onClick: forgetPending,}, "丢弃")
+          )
+        )
       )
 
       , React.createElement('div', { className: "card", style: { marginTop: 12, textAlign: 'center', borderColor: recording ? 'var(--danger)' : 'var(--line)' },}
@@ -6191,8 +6735,13 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
             , React.createElement('div', { style: { height: 10, background: 'var(--line)', borderRadius: 5, marginTop: 12, overflow: 'hidden' },}
               , React.createElement('div', { style: { width: Math.min(100, Math.round(level * 160)) + '%', height: '100%', background: level > 0.6 ? 'var(--danger)' : 'var(--accent)', transition: 'width .08s' },} )
             )
-            , React.createElement('div', { className: "small muted" , style: { marginTop: 6 },}
-              , level < 0.02 ? '几乎没声音——靠近一点或检查麦克风' : level > 0.85 ? '声音过大，可能爆音' : '音量正常'
+            , React.createElement('div', { className: "small", style: { marginTop: 6, color: (level < 0.02 || micDead) ? 'var(--danger)' : 'var(--muted, #888)' },}
+              , micDead ? '麦克风已断开：' + micDead
+                : level < 0.01 ? (silentFor > 5 ? '已 ' + silentFor + ' 秒没有声音——检查麦克风' : '几乎没声音——靠近一点或检查麦克风')
+                : level > 0.85 ? '声音过大，可能爆音' : '音量正常'
+            )
+            , React.createElement('div', { className: "small muted" , style: { marginTop: 4 },}, "已备份 "
+               , pieces, " 片到手机本地（页面被杀也能救回）"
             )
           )
         )
@@ -6201,6 +6750,21 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
           , !recording
             ? React.createElement('button', { className: "btn primary" , style: { width: '100%', height: 56, fontSize: 17 }, onClick: start,}, "● 开始录音" )
             : React.createElement('button', { className: "btn danger" , style: { width: '100%', height: 56, fontSize: 17 }, onClick: stop,}, "■ 停止并保存" )
+        )
+      )
+
+      , !recording && (
+        React.createElement('div', { className: "card", style: { marginTop: 12 },}
+          , React.createElement('input', { ref: audioInputRef, type: "file",
+            accept: "audio/*,.m4a,.mp3,.wav,.caf,.aac,.mp4,.amr,.ogg,.opus,.flac",
+            style: { display: 'none' }, onChange: onPickAudio,} )
+          , React.createElement('button', { className: "btn plain" , style: { width: '100%', height: 48 }, disabled: importing,
+            onClick: () => audioInputRef.current && audioInputRef.current.click(),}
+            , importing ? '读取中…' : '📥 导入语音备忘录的录音'
+          )
+          , React.createElement('div', { className: "small muted" , style: { marginTop: 8, lineHeight: 1.7 },}, "语音备忘录里那条录音 → 分享 → "
+                , React.createElement('strong', null, "存储到文件"), "；回来点上面这个按钮选它。导入后一样能降噪、能存回文件。"
+          )
         )
       )
 
@@ -6229,14 +6793,20 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
         React.createElement('div', { className: "card", style: { marginTop: 12 },}
           , React.createElement('div', { className: "row between" ,}
             , React.createElement('div', null
-              , React.createElement('strong', null, "录音已保存")
+              , React.createElement('strong', null, result.recovered ? '已恢复录音' : result.imported ? '已导入录音' : '录音已保存')
               , React.createElement('div', { className: "small muted" , style: { marginTop: 2 },}
                 , _recorderjs.fmtTime.call(void 0, result.duration), " · "  , (result.size / 1048576).toFixed(1), "MB"
+                , result.partial ? ' · 中途被打断' : ''
               )
             )
             , React.createElement('div', { className: "row",}
-              , React.createElement('a', { className: "btn sm primary"  , href: result.url, download: result.name,}, "存到文件")
+              , React.createElement('button', { className: "btn sm primary"  , onClick: saveToFiles,}, "存到文件")
               , React.createElement('button', { className: "btn sm danger"  , style: { marginLeft: 8 }, onClick: discard,}, "删除")
+            )
+          )
+          , result.partial && result.note && (
+            React.createElement('div', { className: "small", style: { marginTop: 8, color: 'var(--danger)' },}
+              , result.note, "——文件是中断前录到的部分，先存下来别丢。"
             )
           )
           , React.createElement('div', { className: "small muted" , style: { marginTop: 12 },}, "原始录音（保留，便于对比）")
@@ -6254,7 +6824,7 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
               , React.createElement('div', { className: "small muted" ,}, "降噪后（RNNoise + 高通 + 响度归一）"    )
               , React.createElement('audio', { controls: true, src: clean.url, style: { width: '100%', marginTop: 6 },} )
               , React.createElement('div', { className: "row wrap" , style: { marginTop: 8 },}
-                , React.createElement('a', { className: "btn sm primary"  , href: clean.url, download: (result.name || 'record').replace(/\.\w+$/, '') + '-降噪.wav',}, "存降噪版")
+                , React.createElement('button', { className: "btn sm primary"  , onClick: saveClean,}, "存降噪版")
                 , React.createElement('span', { className: "small muted" , style: { alignSelf: 'center' },}, "增益 "
                    , clean.gain.toFixed(1), "× · 底噪 "   , (clean.before * 100).toFixed(1), "% → "  , (clean.after * 100).toFixed(1), "%"
                 )
@@ -6288,6 +6858,16 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
       )
 
       , React.createElement('div', { className: "card", style: { marginTop: 12 },}
+        , React.createElement('strong', { style: { fontSize: 15 },}, "长录音：用语音备忘录录，再导入进来")
+        , React.createElement('div', { className: "small", style: { marginTop: 8, lineHeight: 1.9 },}, "1. 语音备忘录里"
+           , React.createElement('strong', null, "锁屏、切 App 都照录"  ), "，20 分钟以上用它最稳。" , React.createElement('br', null ), "2. 录完点那条录音 → "
+             , React.createElement('strong', null, "分享"), " → "  , React.createElement('strong', null, "存储到文件"), "（存到「我的 iPhone」哪都行）。" , React.createElement('br', null ), "3. 回到这一页 → "
+             , React.createElement('strong', null, "📥 导入语音备忘录的录音" ), " → 选刚存的那个 .m4a。"   , React.createElement('br', null ), "4. 导入后："
+           , React.createElement('strong', null, "🧠 神经网络降噪" ), "压掉现场噪声 → "  , React.createElement('strong', null, "存到文件"), "存降噪版 → 发我做文字稿。"
+        )
+      )
+
+      , React.createElement('div', { className: "card", style: { marginTop: 12 },}
         , React.createElement('strong', { style: { fontSize: 15 },}, "现场使用的三条硬提醒")
         , React.createElement('div', { className: "small", style: { marginTop: 8, lineHeight: 1.8 },}, "1. "
            , React.createElement('strong', null, "不要锁屏、不要切到别的 App" ), "——iOS 会让网页录音直接中断（系统限制，绕不过）。" , React.createElement('br', null ), "2. 手机放在"
@@ -6299,8 +6879,9 @@ const TAGS = ['问题', '整改', '材料', '进度', '船东/船检', '焊口',
   );
 } exports.default = Site;
 
-}, map: {"../lib/recorder.js":"lib/recorder.js","../lib/store.js":"lib/store.js","../lib/denoise.js":"lib/denoise.js","../lib/diag.js":"lib/diag.js"} };
+}, map: {"../lib/recorder.js":"lib/recorder.js","../lib/store.js":"lib/store.js","../lib/denoise.js":"lib/denoise.js","../lib/diag.js":"lib/diag.js","../lib/recstore.js":"lib/recstore.js"} };
 __mods["lib/denoise.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 现场录音降噪：RNNoise（神经网络语音降噪）跑在手机本地，不上传
+// 内存策略：解码后立刻混成单声道、就地处理、分片写 WAV，不额外渲染第二份缓冲
 const RN_URLS = [
   'https://fastly.jsdelivr.net/npm/@shiguredo/rnnoise-wasm@2025.1.5/dist/rnnoise.js',
   'https://unpkg.com/@shiguredo/rnnoise-wasm@2025.1.5/dist/rnnoise.js'
@@ -6326,23 +6907,32 @@ async function loadRnnoise(onStatus) {
   throw new Error('降噪模型加载失败（检查网络后重试）');
 }
 
+// 分片写 WAV：一次只申请 20 秒的编码缓冲，避免再要一块和音频同样大的连续内存
 function encodeWav(samples, sampleRate) {
   const n = samples.length;
-  const buf = new ArrayBuffer(44 + n * 2);
-  const v = new DataView(buf);
+  const head = new ArrayBuffer(44);
+  const v = new DataView(head);
   const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
   w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE');
   w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
   v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true);
   v.setUint16(32, 2, true); v.setUint16(34, 16, true);
   w(36, 'data'); v.setUint32(40, n * 2, true);
-  let o = 44;
-  for (let i = 0; i < n; i++) {
-    let s = Math.max(-1, Math.min(1, samples[i]));
-    v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
-    o += 2;
+
+  const parts = [head];
+  const SLICE = sampleRate * 20;
+  for (let s = 0; s < n; s += SLICE) {
+    const end = Math.min(n, s + SLICE);
+    const buf = new ArrayBuffer((end - s) * 2);
+    const dv = new DataView(buf);
+    for (let i = s; i < end; i++) {
+      let x = samples[i];
+      x = x > 1 ? 1 : x < -1 ? -1 : x;
+      dv.setInt16((i - s) * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+    }
+    parts.push(buf);
   }
-  return new Blob([buf], { type: 'audio/wav' });
+  return new Blob(parts, { type: 'audio/wav' });
 }
 
 // 音量统计（用于展示降噪前后对比）
@@ -6352,11 +6942,29 @@ function rms(samples) {
   return Math.sqrt(s / Math.max(1, samples.length));
 }
 
+// 线性重采样（只在解码器没给 48k 时用）
+function resample(src, from, to) {
+  if (from === to) return src;
+  const n = Math.max(1, Math.round(src.length * to / from));
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const p = i * from / to;
+    const i0 = Math.floor(p);
+    const i1 = Math.min(src.length - 1, i0 + 1);
+    const f = p - i0;
+    out[i] = src[i0] * (1 - f) + src[i1] * f;
+  }
+  return out;
+}
+
  async function denoiseBlob(blob, hooks = {}) {
   const { onStatus, onProgress } = hooks;
-  if (onStatus) onStatus('解码音频…');
+  const say = m => { if (onStatus) onStatus(m); };
+  say('解码音频…');
+
   const AC = window.AudioContext || window.webkitAudioContext;
-  const ac = new AC();
+  let ac;
+  try { ac = new AC({ sampleRate: 48000 }); } catch (e) { ac = new AC(); }
   let audioBuf;
   try {
     audioBuf = await ac.decodeAudioData(await blob.arrayBuffer());
@@ -6364,64 +6972,89 @@ function rms(samples) {
     try { ac.close(); } catch (e) {}
   }
 
-  // 统一到 48k 单声道（RNNoise 要求）
   const TARGET = 48000;
-  const frames = Math.ceil(audioBuf.duration * TARGET);
-  const off = new OfflineAudioContext(1, Math.max(480, frames), TARGET);
-  const src = off.createBufferSource();
-  src.buffer = audioBuf;
-  // 高通：先切掉 90Hz 以下的轰隆声
-  const hp = off.createBiquadFilter();
-  hp.type = 'highpass';
-  hp.frequency.value = 90;
-  src.connect(hp).connect(off.destination);
-  src.start(0);
-  const rendered = await off.startRendering();
-  let pcm = rendered.getChannelData(0);
+  const n = audioBuf.length;
+  const ch = audioBuf.numberOfChannels;
+  const srcRate = audioBuf.sampleRate || TARGET;
+
+  // 就地混单声道（比在 OfflineAudioContext 里再渲染一份省一半内存）
+  let pcm;
+  if (ch === 1) {
+    pcm = new Float32Array(n);
+    pcm.set(audioBuf.getChannelData(0));
+  } else {
+    pcm = new Float32Array(n);
+    for (let c = 0; c < ch; c++) {
+      const d = audioBuf.getChannelData(c);
+      const inv = 1 / ch;
+      for (let i = 0; i < n; i++) pcm[i] += d[i] * inv;
+    }
+  }
+  audioBuf = null;
+
+  // 统一到 48k（RNNoise 只吃 48k）；解码器一般已按 context 的 48k 给出，这里兜底
+  if (srcRate !== TARGET) pcm = resample(pcm, srcRate, TARGET);
+  if (pcm.length === 0) throw new Error('这段音频没有可解码的声音');
+
+  // 高通 90Hz：先切掉风噪和手持的低频轰隆（一阶，就地）
+  const a0 = 1 / (1 + 2 * Math.PI * 90 / TARGET);
+  const b0 = 1 - a0;
+  let px = pcm[0], py = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const x = pcm[i];
+    py = a0 * (py + x - px);
+    px = x;
+    pcm[i] = py;
+  }
 
   const before = rms(pcm);
 
-  if (onStatus) onStatus('神经网络降噪中…');
+  say('神经网络降噪中…');
   const rn = await loadRnnoise(onStatus);
   const state = rn.createDenoiseState();
-  const out = new Float32Array(pcm.length);
   const FRAME = 480;
+  const frame = new Float32Array(FRAME);
   try {
     for (let i = 0; i + FRAME <= pcm.length; i += FRAME) {
       // RNNoise 用 int16 量程（-32768..32767）
-      const frame = new Float32Array(FRAME);
       for (let k = 0; k < FRAME; k++) frame[k] = pcm[i + k] * 32768;
       state.processFrame(frame);
-      for (let k = 0; k < FRAME; k++) out[i + k] = frame[k] / 32768;
+      for (let k = 0; k < FRAME; k++) pcm[i + k] = frame[k] / 32768;
       if (onProgress && (i / FRAME) % 20 === 0) onProgress(i / pcm.length);
     }
-    // 尾巴不足一帧直接拷贝
-    const tail = Math.floor(pcm.length / FRAME) * FRAME;
-    for (let i = tail; i < pcm.length; i++) out[i] = pcm[i];
   } finally {
     try { state.destroy(); } catch (e) {}
   }
 
   // 响度归一：把降噪后的人声拉到合适音量
-  const after = rms(out);
+  const after = rms(pcm);
   const target = 0.06;
   const gain = after > 1e-5 ? Math.min(12, target / after) : 1;
-  for (let i = 0; i < out.length; i++) {
-    const v = out[i] * gain;
-    out[i] = v > 1 ? 1 : v < -1 ? -1 : v;
+  for (let i = 0; i < pcm.length; i++) {
+    const v = pcm[i] * gain;
+    pcm[i] = v > 1 ? 1 : v < -1 ? -1 : v;
   }
 
-  if (onStatus) onStatus('生成文件…');
-  const wav = encodeWav(out, TARGET);
+  say('生成文件…');
+  const wav = encodeWav(pcm, TARGET);
   return {
     blob: wav,
     url: URL.createObjectURL(wav),
-    duration: out.length / TARGET,
+    duration: pcm.length / TARGET,
     before,
-    after: rms(out),
+    after: rms(pcm),
     gain
   };
 } exports.denoiseBlob = denoiseBlob;
+
+// 估算整段降噪的内存占用（解码后 48k 立体声 + 单声道 + 输出）
+ function estimateDenoiseMB(durationSec) {
+  const d = Math.max(0, Number(durationSec) || 0);
+  const decoded = d * 48000 * 4 * 2 / 1048576; // 解码缓冲
+  const mono = d * 48000 * 4 / 1048576;        // 单声道就地处理
+  const out = d * 48000 * 2 / 1048576;         // WAV
+  return Math.round(decoded + mono + out);
+} exports.estimateDenoiseMB = estimateDenoiseMB;
 
 }, map: {} };
 __mods["screens/Diag.jsx"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});var _react = require('react');
