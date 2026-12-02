@@ -24,6 +24,7 @@ export default function Site({ toast }) {
   const [dnStatus, setDnStatus] = useState('');
   const [dnPct, setDnPct] = useState(0);
   const [dnChunkLine, setDnChunkLine] = useState('');
+  const [dnWarn, setDnWarn] = useState('');
   const [clean, setClean] = useState(null);
   const [pending, setPending] = useState(null);
   const [importing, setImporting] = useState(false);
@@ -102,7 +103,7 @@ export default function Site({ toast }) {
       );
       recRef.current = r;
       sidRef.current = r.sid;
-      setRecording(true); setMarks([]); setResult(null); setClean(null); setElapsed(0);
+      setRecording(true); setMarks([]); setResult(null); setClean(null); setElapsed(0); setDnWarn('');
       setMicDead(''); setPieces(0);
       if (r.stream) startMeter(r.stream);
       dlog('site.start', { sid: r.sid, mime: r.mime });
@@ -147,7 +148,7 @@ export default function Site({ toast }) {
       const name = '现场录音-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '') + '.' + ext;
       blobRef.current = res.blob;
       sidRef.current = res.sid || sidRef.current;
-      setClean(null);
+      setClean(null); setDnWarn('');
       setResult({
         url: URL.createObjectURL(res.blob),
         name,
@@ -174,7 +175,7 @@ export default function Site({ toast }) {
     const when = new Date(s.meta && s.meta.startedAt || Date.now()).toISOString().slice(0, 16).replace(/[:T]/g, '');
     blobRef.current = s.blob;
     sidRef.current = pending.sid;
-    setClean(null);
+    setClean(null); setDnWarn('');
     setResult({
       url: URL.createObjectURL(s.blob),
       name: '现场录音-' + when + '-' + ext + '.' + ext,
@@ -256,7 +257,7 @@ export default function Site({ toast }) {
     blobRef.current = null;
     const sid = sidRef.current;
     if (sid) { dropSession(sid); sidRef.current = ''; }
-    setResult(null); setClean(null); setMarks([]); setElapsed(0); setMicDead('');
+    setResult(null); setClean(null); setMarks([]); setElapsed(0); setMicDead(''); setDnWarn('');
     dlog('site.discard', '已删除本次录音');
     toast('已删除');
   }
@@ -266,7 +267,7 @@ export default function Site({ toast }) {
     if (!blobRef.current) return;
     const durSec = (result && result.duration) || 0;
     const plan = denoisePlan(durSec);
-    setDnBusy(true); setDnStatus('准备…'); setDnPct(2);
+    setDnBusy(true); setDnStatus('准备…'); setDnPct(2); setDnWarn('');
     setDnChunkLine(durSec > plan.chunkSec
       ? '共 ' + plan.chunks + ' 段（每段 ' + plan.chunkSec + ' 秒，自动切/自动拼）'
       : '');
@@ -276,16 +277,30 @@ export default function Site({ toast }) {
         onProgress: p => setDnPct(Math.round(p * 100)),
         onChunk: c => setDnChunkLine(
           '第 ' + c.index + '/' + c.total + ' 段 · 已处理 ' + fmtTime(c.doneSec) + ' / ' + fmtTime(Math.round(durSec))
-        )
+        ),
+        // 把原文件真实时长传进去，降噪后拿解码结果跟它对账：
+        // 长录音在 iOS 上可能只解出前几分钟，不报出来用户会以为整段都降过了
+        expectedSec: durSec
       });
       setClean(r);
       dlog('denoise.ok', {
         before: r.before.toFixed(4), after: r.after.toFixed(4),
-        gain: r.gain.toFixed(2), chunks: r.chunks, voiced: r.voiced.toFixed(2)
+        gain: r.gain.toFixed(2), chunks: r.chunks, voiced: r.voiced.toFixed(2),
+        mix: r.mix.toFixed(2), mixStart: r.mixStart.toFixed(2), snrPct: Number.isFinite(r.snrPct) ? r.snrPct.toFixed(1) : null,
+        wetKept: r.wetKept.toFixed(2), crushed: r.crushed, latency: r.latencySamples,
+        decodedSec: Math.round(r.decodedSec), expectedSec: Math.round(r.expectedSec), truncated: r.truncated
       });
-      toast(r.chunks > 1
-        ? '降噪完成 · ' + r.chunks + ' 段已自动拼好，可以试听'
-        : '降噪完成，可以对比试听');
+      if (r.truncated) {
+        const msg = '只解出前 ' + fmtTime(Math.round(r.decodedSec)) + '，原录音共 '
+          + fmtTime(Math.round(r.expectedSec)) + '（手机内存不够，长录音整段解码会被截断）'
+          + '——这段先别用，把这支录音切成几段再分开导入。';
+        setDnWarn(msg);
+        toast('降噪只完成前 ' + fmtTime(Math.round(r.decodedSec)) + '，看下面的提示');
+      } else {
+        toast(r.chunks > 1
+          ? '降噪完成 · ' + r.chunks + ' 段已自动拼好，可以试听'
+          : '降噪完成，可以对比试听');
+      }
     } catch (e) {
       dlog('denoise.fail', String(e && e.message || e));
       toast(e.message || '降噪失败');
@@ -325,7 +340,7 @@ export default function Site({ toast }) {
       const dur = await probeDuration(url);
       blobRef.current = file;
       sidRef.current = '';
-      setClean(null); setMarks([]); setElapsed(0); setMicDead('');
+      setClean(null); setMarks([]); setElapsed(0); setMicDead(''); setDnWarn('');
       setResult({
         url,
         name: file.name || ('导入录音-' + Date.now() + '.m4a'),
@@ -351,7 +366,7 @@ export default function Site({ toast }) {
         <h1>现场录音</h1>
         <div className="sub muted">嘈杂环境用 · 录音 + 打点，音频不出手机</div>
         <div className="small muted" style={{ marginTop: 6, fontVariantNumeric: 'tabular-nums' }}>
-          版本 <strong>2026-12-02B</strong> · 长录音自动分片降噪
+          版本 <strong>2026-12-02D</strong> · 长录音自动分片降噪 · 延迟对齐干湿混合
         </div>
       </div>
 
@@ -464,6 +479,9 @@ export default function Site({ toast }) {
           {dnBusy && dnPct > 0 && <div className="progress" style={{ marginTop: 8 }}><i style={{ width: dnPct + '%' }} /></div>}
           {dnBusy && dnChunkLine && (
             <div className="small muted" style={{ marginTop: 6, fontVariantNumeric: 'tabular-nums' }}>{dnChunkLine}</div>
+          )}
+          {dnWarn && (
+            <div className="small" style={{ marginTop: 8, color: 'var(--danger)' }}>{dnWarn}</div>
           )}
 
           {clean && (
