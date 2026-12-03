@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { translateLines } from '../lib/translate.js';
 import { CATS, CAT_ORDER, annotate, summarize, toTSV } from '../lib/dwgparse.js';
+import { digest } from '../lib/dwgkb.js';
 import { findTerms, glossaryTranslate } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
 import { LEVELS } from '../data/knowledge.js';
@@ -897,6 +898,37 @@ export default function Drawing({ toast }) {
                   {report.stats.warn > 0 && <span className="tag warn">待核 {report.stats.warn}</span>}
                 </div>
               </div>
+
+              {(() => {
+                const dg = digest(items || []);
+                const G = dg.groups;
+                const titles = { lng: '罐体/液货舱', hull: '船体结构', weld: '焊接', section: '型材', steel: '材料',
+                                 piping: '管系/阀门仪表', mark: '图面标记', dim: '尺寸与坡口', qc: '质量与检验' };
+                const order = ['lng', 'hull', 'weld', 'section', 'steel', 'piping', 'dim', 'mark', 'qc'];
+                const any = order.some(k => G[k] && G[k].length);
+                if (!any) return null;
+                return (
+                  <div className="card">
+                    <div className="section-title" style={{ margin: '0 0 4px' }}>图上标注说明</div>
+                    <div className="small" style={{ color: '#8a8f98', marginBottom: 10 }}>
+                      从图里认出 {dg.total} 种标注，逐条给含义。资料库本地，不出手机。
+                    </div>
+                    {order.filter(k => G[k] && G[k].length).map(k => (
+                      <div key={k} style={{ marginBottom: 14 }}>
+                        <div className="small" style={{ fontWeight: 600, marginBottom: 6, color: '#4a5058' }}>{titles[k]}</div>
+                        {G[k].map(h => (
+                          <div key={h.id} style={{ marginBottom: 10, paddingLeft: 10, borderLeft: '3px solid #DCE3EC' }}>
+                            <div style={{ fontWeight: 600, fontSize: 14 }}>{h.zh}</div>
+                            <div className="small" style={{ lineHeight: 1.7 }}>{h.explain}</div>
+                            {h.qc && <div className="small" style={{ color: '#12805C', lineHeight: 1.7 }}>质检：{h.qc}</div>}
+                            {h.sample && <div className="small" style={{ color: '#9aa0a8' }}>图上写作：{h.sample}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
 
               <div className="card">
                 <div className="section-title" style={{ margin: '0 0 8px' }}>这张图怎么读</div>
