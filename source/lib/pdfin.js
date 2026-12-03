@@ -89,8 +89,9 @@ export async function readPdf(arrayBuffer, opts = {}) {
     };
   }
 
-  // ② 扫描版 PDF：渲染成图（尺寸受控，避免阻塞主线程）
-  // 渲染上限取「原生宽度」与 2400 的较小值：再大 iOS 主线程会卡死
+  // ② 扫描版 PDF：渲染成图
+  // 关键：内嵌位图有多宽就渲多宽（上限 4096）。之前卡 2400，
+  // 等于把 4032 宽的扫描件砍掉 40% 的细节，小字直接读不出。
   let imgsW = 0;
   try {
     const ops = await page.getOperatorList();
@@ -104,8 +105,8 @@ export async function readPdf(arrayBuffer, opts = {}) {
       }
     }
   } catch (e) { imgsW = 0; }
-  const cap = opts.targetW || 2400;
-  const targetW = imgsW && imgsW < cap ? imgsW : cap;
+  const cap = opts.targetW || 4096;
+  const targetW = imgsW ? Math.min(imgsW, cap) : cap;
   const scale = Math.min(6, Math.max(1, targetW / vp.width));
   const vp2 = page.getViewport({ scale });
   const canvas = document.createElement('canvas');

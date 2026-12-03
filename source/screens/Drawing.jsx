@@ -503,7 +503,7 @@ export default function Drawing({ toast }) {
     setBusy(true); setStatus('读取 PDF…'); setPct(20);
     try {
       const buf = await file.arrayBuffer();
-      const res = await readPdf(buf, { targetW: 2400 });
+      const res = await readPdf(buf, { targetW: 4096 });
       dlog('pdf.read', { mode: res.mode, pages: res.numPages });
       setPct(60);
       if (res.mode === 'text') {

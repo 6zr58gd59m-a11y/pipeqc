@@ -49,10 +49,28 @@ async function ensureOrt() {
   return ortReady;
 }
 
-async function fetchBuf(path) {
-  const r = await fetch(BASE + path.split('/').map(encodeURIComponent).join('/'));
+// 模型只下一次：进 Cache Storage，之后离线直接用
+const CACHE = 'ppocr-models-v1';
+
+async function cachedFetch(url, kind) {
+  try {
+    if (typeof caches !== 'undefined') {
+      const c = await caches.open(CACHE);
+      const hit = await c.match(url);
+      if (hit) return kind === 'text' ? hit.text() : new Uint8Array(await hit.arrayBuffer());
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('模型下载失败 ' + r.status);
+      try { await c.put(url, r.clone()); } catch (e) { /* 配额满就算了 */ }
+      return kind === 'text' ? r.text() : new Uint8Array(await r.arrayBuffer());
+    }
+  } catch (e) { /* 缓存不可用，退回直连 */ }
+  const r = await fetch(url);
   if (!r.ok) throw new Error('模型下载失败 ' + r.status);
-  return new Uint8Array(await r.arrayBuffer());
+  return kind === 'text' ? r.text() : new Uint8Array(await r.arrayBuffer());
+}
+
+async function fetchBuf(path) {
+  return cachedFetch(BASE + path.split('/').map(encodeURIComponent).join('/'), 'buf');
 }
 
 export async function ensureModels(onProgress) {
@@ -64,7 +82,7 @@ export async function ensureModels(onProgress) {
   const recBuf = await fetchBuf(REC);
   if (onProgress) onProgress('下载中文词库…');
   let d = '';
-  try { d = await (await fetch(BASE + DICT.split('/').map(encodeURIComponent).join('/'))).text(); } catch (e) { d = ''; }
+  try { d = await cachedFetch(BASE + DICT.split('/').map(encodeURIComponent).join('/'), 'text'); } catch (e) { d = ''; }
   {
     const raw = d.split(/\r?\n/);
     while (raw.length && raw[raw.length - 1] === '') raw.pop();
