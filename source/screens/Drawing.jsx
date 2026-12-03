@@ -408,35 +408,38 @@ export default function Drawing({ toast }) {
         i2.onload = () => res(i2); i2.onerror = () => rej(new Error('图片读取失败'));
         i2.src = source;
       });
-      const MAXS = 2400;
-      const r = Math.min(1, MAXS / Math.max(im.naturalWidth, im.naturalHeight));
-      const cw = Math.round(im.naturalWidth * r), ch = Math.round(im.naturalHeight * r);
-
       const rot = ((rotate % 360) + 360) % 360;
-      const swap = rot === 90 || rot === 270;
-      const cv = document.createElement('canvas');
-      cv.width = swap ? ch : cw;
-      cv.height = swap ? cw : ch;
-      const cx = cv.getContext('2d');
-      cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
-      cx.imageSmoothingQuality = 'high';
+
+      // 不缩放原图：小字靠原图像素活着，缩一次就没了。
+      // 引擎内部会切块检测、再回原图裁框放大识别。
+      let src = im, cv = null, cw = 0, ch = 0, k = 1;
       if (rot) {
+        // 只有要旋转时才建 canvas（保内存，上限 4096）
+        const MAXS = 4096;
+        const rr = Math.min(1, MAXS / Math.max(im.naturalWidth, im.naturalHeight));
+        cw = Math.round(im.naturalWidth * rr); ch = Math.round(im.naturalHeight * rr);
+        const swap = rot === 90 || rot === 270;
+        cv = document.createElement('canvas');
+        cv.width = swap ? ch : cw;
+        cv.height = swap ? cw : ch;
+        const cx = cv.getContext('2d');
+        cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
+        cx.imageSmoothingQuality = 'high';
         cx.translate(cv.width / 2, cv.height / 2);
         cx.rotate(rot * Math.PI / 180);
         cx.drawImage(im, -cw / 2, -ch / 2, cw, ch);
-      } else {
-        cx.drawImage(im, 0, 0, cw, ch);
+        src = cv;
+        k = im.naturalWidth / cw;
       }
 
-      const res = await runPpOcr(cv, {
+      const res = await runPpOcr(src, {
         onStatus: m => setStatus(m),
         onProgress: p => setPct(10 + Math.round(p * 85))
       });
 
       // 识别坐标 → 原图坐标（考虑旋转）
-      const k = im.naturalWidth / cw;
       const mapPt = (bx, by) => {
-        if (!rot) return { x: bx * k, y: by * k };
+        if (!rot) return { x: bx, y: by };
         const W = cv.width, H = cv.height;
         if (rot === 90) return { x: by * k, y: (W - bx) * k };
         if (rot === 180) return { x: (W - bx) * k, y: (H - by) * k };
@@ -633,7 +636,7 @@ export default function Drawing({ toast }) {
         </div>
         {busy && pct > 0 && <div className="progress" style={{ marginTop: 10 }}><i style={{ width: pct + '%' }} /></div>}
         <div className="hint" style={{ marginTop: 10 }}>
-          纸质图纸一张拍全图 → 字只有几像素高，任何本地引擎都读不准。<b>正确做法：一张照片只拍一块</b>（标题栏、某一段、重量表），用下面的「分区拍摄」逐块识别，最后合并成一份报告。
+          一张拍全图现在也能读（自动切块识别，小字按原图像素走）。<b>想更准就凑近拍</b>：一块一块拍、让字占满画面，识别率还会再高一截。
         </div>
       </div>
 
