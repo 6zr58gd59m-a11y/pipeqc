@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { translateLines } from '../lib/translate.js';
 import { CATS, CAT_ORDER, annotate, summarize, toTSV } from '../lib/dwgparse.js';
 import { digest } from '../lib/dwgkb.js';
+import { checkDimensions } from '../lib/dimchain.js';
 import { findTerms, glossaryTranslate } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
 import { LEVELS } from '../data/knowledge.js';
@@ -898,6 +899,36 @@ export default function Drawing({ toast }) {
                   {report.stats.warn > 0 && <span className="tag warn">待核 {report.stats.warn}</span>}
                 </div>
               </div>
+
+              {(() => {
+                const dc = checkDimensions(items || []);
+                if (!dc.chains.length) return null;
+                return (
+                  <div className="card">
+                    <div className="section-title" style={{ margin: '0 0 4px' }}>尺寸链校验</div>
+                    <div className="small" style={{ color: '#8a8f98', marginBottom: 10 }}>
+                      把图上尺寸按行/列分组，检查各段之和是否等于总尺寸。数字读错会在这里暴露。
+                    </div>
+                    {dc.chains.slice(0, 8).map((c, i) => (
+                      <div key={i} style={{ marginBottom: 10, paddingLeft: 10, borderLeft: '3px solid ' + (c.closed ? '#12805C' : '#D92D20') }}>
+                        <div style={{ fontWeight: 600, fontSize: 14 }}>
+                          {c.axis === 'h' ? '水平' : '垂直'}链 · {c.closed ? '闭合' : '不一致'}
+                        </div>
+                        <div className="small" style={{ lineHeight: 1.7 }}>
+                          {c.parts.length > 12 ? c.parts.slice(0, 12).join(' + ') + ' …' : c.parts.join(' + ')}
+                          {' = '}{c.sum}{'　总尺寸 '}{c.total}
+                        </div>
+                        {!c.closed && (
+                          <div className="small" style={{ color: '#D92D20' }}>
+                            差 {c.diff > 0 ? '+' : ''}{c.diff}
+                            {c.missing ? `，图上正好有 ${c.missing}，可能漏读一段` : '，数字读错或缺标注，需复核'}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
 
               {(() => {
                 const dg = digest(items || []);
