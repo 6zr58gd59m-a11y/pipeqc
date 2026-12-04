@@ -6,6 +6,7 @@ import { checkDimensions } from '../lib/dimchain.js';
 import { segmentViews, describeLayout } from '../lib/layout.js';
 import { lookup, coverage, explainWithFallback } from '../lib/dwgkb.js';
 import { narrate } from '../lib/narrate.js';
+import { addGaps, readGaps, clearGaps, gapsToText } from '../lib/gapstore.js';
 import { findTerms, glossaryTranslate } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
 import { LEVELS } from '../data/knowledge.js';
@@ -469,6 +470,12 @@ export default function Drawing({ toast }) {
       });
       setItems(annotate(units));
       setStatus(''); setPct(100);
+      // 自动累积缺词：不用每张图都反馈，攒着一次补
+      try {
+        const ann0 = annotate(units);
+        const miss = ann0.filter(it => explainWithFallback(it.text).covered === 'none').map(it => it.text);
+        if (miss.length) { const r = addGaps(miss); dlog('gaps.add', r); }
+      } catch (e) { dlog('gaps.fail', String(e && e.message || e)); }
       dlog('ppocr.ok', { items: units.length, trusted: units.filter(u => u.conf >= 55).length });
       toast(units.length ? '识别到 ' + units.length + ' 条文字' : '没识别出文字');
       if (units.length) setView('report');
@@ -959,13 +966,32 @@ export default function Drawing({ toast }) {
                           {cov.missing.length > 0 && (
                             <div>
                               <div className="small" style={{ color: '#4a5058', marginBottom: 4 }}>
-                                待补清单（{cov.missing.length} 种，发我我查证后录入）：
+                                本图没认出的（{cov.missing.length} 种）：
                               </div>
                               <div className="small" style={{ color: '#9aa0a8', lineHeight: 1.7 }}>
                                 {cov.missing.slice(0, 12).map(m => m.t + (m.n > 1 ? '×' + m.n : '')).join('　')}
                               </div>
                             </div>
                           )}
+                          {(() => {
+                            const acc = readGaps();
+                            if (!acc.length) return null;
+                            return (
+                              <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px dashed #E3E8EF' }}>
+                                <div className="small" style={{ color: '#4a5058', marginBottom: 6 }}>
+                                  累积缺词：<strong>{acc.length}</strong> 种（跨图纸自动累计，攒够一次性补库）
+                                </div>
+                                <div className="row wrap">
+                                  <button className="btn small" onClick={() => {
+                                    const txt = gapsToText();
+                                    if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => toast('缺词清单已复制，发我即可'));
+                                    else toast('复制失败，请长按选择');
+                                  }}>复制缺词清单</button>
+                                  <button className="btn small" onClick={() => { clearGaps(); toast('已清空'); }}>清空</button>
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })()}

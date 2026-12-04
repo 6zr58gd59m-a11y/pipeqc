@@ -3962,6 +3962,7 @@ var _dimchainjs = require('../lib/dimchain.js');
 var _layoutjs = require('../lib/layout.js');
 
 var _narratejs = require('../lib/narrate.js');
+var _gapstorejs = require('../lib/gapstore.js');
 var _glossaryjs = require('../data/glossary.js');
 var _reportjs = require('../lib/report.js');
 var _knowledgejs = require('../data/knowledge.js');
@@ -4425,6 +4426,12 @@ const MARK_COLOR = '#E11D48';
       });
       setItems(_dwgparsejs.annotate.call(void 0, units));
       setStatus(''); setPct(100);
+      // 自动累积缺词：不用每张图都反馈，攒着一次补
+      try {
+        const ann0 = _dwgparsejs.annotate.call(void 0, units);
+        const miss = ann0.filter(it => _dwgkbjs.explainWithFallback.call(void 0, it.text).covered === 'none').map(it => it.text);
+        if (miss.length) { const r = _gapstorejs.addGaps.call(void 0, miss); _diagjs.dlog.call(void 0, 'gaps.add', r); }
+      } catch (e) { _diagjs.dlog.call(void 0, 'gaps.fail', String(e && e.message || e)); }
       _diagjs.dlog.call(void 0, 'ppocr.ok', { items: units.length, trusted: units.filter(u => u.conf >= 55).length });
       toast(units.length ? '识别到 ' + units.length + ' 条文字' : '没识别出文字');
       if (units.length) setView('report');
@@ -4914,14 +4921,33 @@ const MARK_COLOR = '#E11D48';
                           )
                           , cov.missing.length > 0 && (
                             React.createElement('div', null
-                              , React.createElement('div', { className: "small", style: { color: '#4a5058', marginBottom: 4 },}, "待补清单（"
-                                , cov.missing.length, " 种，发我我查证后录入）："
+                              , React.createElement('div', { className: "small", style: { color: '#4a5058', marginBottom: 4 },}, "本图没认出的（"
+                                , cov.missing.length, " 种）："
                               )
                               , React.createElement('div', { className: "small", style: { color: '#9aa0a8', lineHeight: 1.7 },}
                                 , cov.missing.slice(0, 12).map(m => m.t + (m.n > 1 ? '×' + m.n : '')).join('　')
                               )
                             )
                           )
+                          , (() => {
+                            const acc = _gapstorejs.readGaps.call(void 0, );
+                            if (!acc.length) return null;
+                            return (
+                              React.createElement('div', { style: { marginTop: 8, paddingTop: 8, borderTop: '1px dashed #E3E8EF' },}
+                                , React.createElement('div', { className: "small", style: { color: '#4a5058', marginBottom: 6 },}, "累积缺词："
+                                  , React.createElement('strong', null, acc.length), " 种（跨图纸自动累计，攒够一次性补库）"
+                                )
+                                , React.createElement('div', { className: "row wrap" ,}
+                                  , React.createElement('button', { className: "btn small" , onClick: () => {
+                                    const txt = _gapstorejs.gapsToText.call(void 0, );
+                                    if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => toast('缺词清单已复制，发我即可'));
+                                    else toast('复制失败，请长按选择');
+                                  },}, "复制缺词清单")
+                                  , React.createElement('button', { className: "btn small" , onClick: () => { _gapstorejs.clearGaps.call(void 0, ); toast('已清空'); },}, "清空")
+                                )
+                              )
+                            );
+                          })()
                         )
                       );
                     })()
@@ -5268,7 +5294,7 @@ const MARK_COLOR = '#E11D48';
   );
 } exports.default = Drawing;
 
-}, map: {"../lib/translate.js":"lib/translate.js","../lib/dwgparse.js":"lib/dwgparse.js","../lib/dwgkb.js":"lib/dwgkb.js","../lib/dimchain.js":"lib/dimchain.js","../lib/layout.js":"lib/layout.js","../lib/narrate.js":"lib/narrate.js","../data/glossary.js":"data/glossary.js","../lib/report.js":"lib/report.js","../data/knowledge.js":"data/knowledge.js","../lib/store.js":"lib/store.js","../lib/pdfin.js":"lib/pdfin.js","../lib/ppocr.js":"lib/ppocr.js","../lib/diag.js":"lib/diag.js"} };
+}, map: {"../lib/translate.js":"lib/translate.js","../lib/dwgparse.js":"lib/dwgparse.js","../lib/dwgkb.js":"lib/dwgkb.js","../lib/dimchain.js":"lib/dimchain.js","../lib/layout.js":"lib/layout.js","../lib/narrate.js":"lib/narrate.js","../lib/gapstore.js":"lib/gapstore.js","../data/glossary.js":"data/glossary.js","../lib/report.js":"lib/report.js","../data/knowledge.js":"data/knowledge.js","../lib/store.js":"lib/store.js","../lib/pdfin.js":"lib/pdfin.js","../lib/ppocr.js":"lib/ppocr.js","../lib/diag.js":"lib/diag.js"} };
 __mods["lib/dwgparse.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 图纸文字解析：把 OCR 出来的每个文字块归类成图纸语义字段
 var _glossaryjs = require('../data/glossary.js');
 
@@ -6516,6 +6542,74 @@ function plateThickness(items) {
 } exports.narrate = narrate;
 
 }, map: {"./layout.js":"lib/layout.js","./dimchain.js":"lib/dimchain.js"} };
+__mods["lib/gapstore.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 缺词累积库：每次识别后把「资料库没覆盖」的词记下来，去重计数、跨图纸累积
+// 目的：不用每张图都反馈，攒够一批一次性补库
+
+const KEY = 'pipeqc.gaps.v1';
+const MAX = 800;
+
+function load() {
+  try {
+    const o = JSON.parse(localStorage.getItem(KEY) || '{}');
+    return (o && typeof o === 'object') ? o : {};
+  } catch (e) { return {}; }
+}
+
+function save(o) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(o));
+  } catch (e) { /* 配额满 */ }
+}
+
+/**
+ * 记一批未覆盖的词
+ * @param {string[]} terms
+ * @returns {{added:number, total:number}}
+ */
+ function addGaps(terms) {
+  const o = load();
+  const now = Date.now();
+  let added = 0;
+  for (const t of terms) {
+    const k = String(t || '').trim();
+    if (!k || k.length > 40) continue;
+    // 太短且无信息量的不记
+    if (k.length <= 1 && !/[0-9A-Za-z\u4e00-\u9fff]/.test(k)) continue;
+    if (!o[k]) { o[k] = { n: 1, first: now, last: now }; added++; }
+    else { o[k].n++; o[k].last = now; }
+  }
+  // 超量时丢最久没出现的
+  const keys = Object.keys(o);
+  if (keys.length > MAX) {
+    keys.sort((a, b) => (o[a].last || 0) - (o[b].last || 0));
+    for (const k of keys.slice(0, keys.length - MAX)) delete o[k];
+  }
+  save(o);
+  return { added, total: Object.keys(o).length };
+} exports.addGaps = addGaps;
+
+/** 按出现次数排序取全部 */
+ function readGaps() {
+  const o = load();
+  return Object.entries(o)
+    .map(([t, v]) => ({ t, n: v.n || 1, last: v.last || 0 }))
+    .sort((a, b) => b.n - a.n || b.last - a.last);
+} exports.readGaps = readGaps;
+
+ function clearGaps() { save({}); } exports.clearGaps = clearGaps;
+
+/** 导出成一段可粘贴的文本 */
+ function gapsToText() {
+  const list = readGaps();
+  if (!list.length) return '';
+  const head = `图纸缺词清单（共 ${list.length} 种，按出现次数排序）\n`;
+  const body = list.map(g => `${g.t}${g.n > 1 ? ' ×' + g.n : ''}`).join('\n');
+  return head + body + '\n';
+} exports.gapsToText = gapsToText;
+
+ function gapCount() { return readGaps().length; } exports.gapCount = gapCount;
+
+}, map: {} };
 __mods["lib/report.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 解析引擎 v2：基于坐标做关联 + 一致性校验，而不只是贴标签
 var _knowledgejs = require('../data/knowledge.js');
 var _dwgparsejs = require('./dwgparse.js');
