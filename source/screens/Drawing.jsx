@@ -1031,7 +1031,9 @@ export default function Drawing({ toast }) {
                 const results = groups.map(g => ({ g, r: checkDimensions(g) }))
                   .filter(x => x.r.chains.length > 0);
                 const flat = results.flatMap(x => x.r.chains.map(c => ({ ...c, size: x.g.length })))
-                  .sort((a, b) => b.total - a.total).slice(0, 6);
+                  // 只留像样的链：至少 4 段、总尺寸≥1000、且要么闭合要么差额能对上一个真实数字
+                  .filter(c => c.parts.length >= 4 && c.total >= 1000 && (c.closed || c.missing))
+                  .sort((a, b) => b.total - a.total).slice(0, 4);
                 if (!flat.length) return null;
                 return (
                   <div className="card">
@@ -1116,9 +1118,9 @@ export default function Drawing({ toast }) {
               {(() => {
                 const dg = digest(items || []);
                 const G = dg.groups;
-                const titles = { lng: '罐体/液货舱', hull: '船体结构', weld: '焊接', section: '型材', steel: '材料',
+                const titles = { lng: '罐体/液货舱', struct: '结构（梁柱/节点/公差）', hull: '船体结构', weld: '焊接', section: '型材', steel: '材料',
                                  piping: '管系/阀门仪表', mark: '图面标记', dim: '尺寸与坡口', qc: '质量与检验' };
-                const order = ['lng', 'hull', 'weld', 'section', 'steel', 'piping', 'dim', 'mark', 'qc'];
+                const order = ['struct', 'lng', 'hull', 'weld', 'section', 'steel', 'piping', 'dim', 'mark', 'qc'];
                 const any = order.some(k => G[k] && G[k].length);
                 if (!any) return null;
                 return (
@@ -1126,7 +1128,14 @@ export default function Drawing({ toast }) {
                     <div className="section-title" style={{ margin: '0 0 4px' }}>图上标注说明</div>
                     <div className="small" style={{ color: '#8a8f98', marginBottom: 10 }}>
                       从图里认出 {dg.total} 种标注，逐条给含义。资料库本地，不出手机。
+                      {dg.dropped > 0 && <>（{dg.dropped} 条置信度低，已排除不列）</>}
                     </div>
+                    {dg.generic > 0 && (
+                      <div className="small" style={{ color: '#6b7280', marginBottom: 10, paddingLeft: 10, borderLeft: '3px solid #E3E8EF' }}>
+                        另有 {dg.generic} 处纯数字（尺寸/板厚/间距，如 {dg.genericSample.slice(0, 4).join('、')}），
+                        已并入尺寸链校验，不逐条列。
+                      </div>
+                    )}
                     {order.filter(k => G[k] && G[k].length).map(k => (
                       <div key={k} style={{ marginBottom: 14 }}>
                         <div className="small" style={{ fontWeight: 600, marginBottom: 6, color: '#4a5058' }}>{titles[k]}</div>

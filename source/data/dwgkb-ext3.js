@@ -6,7 +6,7 @@ export const STD_NUM = [
   { id: 'st-cb', re: /\bCB\s?\/?\s?T?\s?\d{3,5}(?:[-—]\d{2,4})?\b/, zh: '船舶行业标准 CB/CB/T', explain: '船舶工业行业标准。', why: '船用件优先执行行标。', qc: '查是否为现行版本。', src: '—' },
   { id: 'st-jb', re: /\bJB\s?\/?\s?T?\s?\d{2,5}(?:[-—]\d{2,4})?\b/, zh: '机械行业标准 JB/JB/T', explain: '机械工业行业标准。', why: '通用机械件。', qc: '查现行版本。', src: '—' },
   { id: 'st-hg', re: /\bHG\s?\/?\s?T?\s?\d{3,5}(?:[-—]\d{2,4})?\b/, zh: '化工行业标准 HG/HG/T', explain: '石化管道法兰常用 HG/T 20592 系列。', why: '化工项目法兰垫片标准。', qc: '与项目采用的标准体系一致，不能混 ANSI。', src: '—' },
-  { id: 'st-sh', re: /\bSH\s?\/?\s?T?\s?\d{3,5}(?:[-—]\d{2,4})?\b/, zh: '石化行业标准 SH/SH/T', explain: '石化工程建设标准。', why: '—', qc: '—', src: '—' },
+  { id: 'st-sh', re: /\bSH\s?\/\s?T\s?\d{3,5}(?:[-—]\d{2,4})?\b/, zh: '石化行业标准 SH/SH/T', explain: '石化工程建设标准。', why: '—', qc: '—', src: '—' },
   { id: 'st-astm', re: /\bASTM\s?[A-Z]\d{1,4}(?:[-—]\d{2,4})?\b/, zh: 'ASTM 美国材料标准', explain: 'A 开头是黑色金属（A36/A106/A312），D 是塑料/涂装，E 是试验方法。', why: '国际项目通用。', qc: '查具体牌号的化学成分与力学要求。', src: 'ASTM' },
   { id: 'st-asme', re: /\bASME\s?(?:B|VIII|IX|SEC)[\s.]*\w*/i, zh: 'ASME 美国机械工程师标准', explain: 'B16.5 法兰、B36.10 管径、VIII 压力容器、IX 焊接。', why: '压力容器与管系的国际基准。', qc: 'ASME IX 对应焊工与工艺评定。', src: 'ASME' },
   { id: 'st-api', re: /\bAPI\s?(?:5L|6D|610|650|598|1101)\b/i, zh: 'API 美国石油学会标准', explain: '5L 管线管、610 泵、650 储罐。', why: '油气行业强制。', qc: '—', src: 'API' },
@@ -64,7 +64,7 @@ export const ELEC = [
 ];
 
 export const INST = [
-  { id: 'in-tag', re: /\b(F|P|T|L|A|D|S|V|Z|X|K|E|G|H|M|R|W|Y)[A-Z]{1,2}\s?-?\s?\d{2,4}[A-Z]?\b/, zh: '仪表位号（功能字母+回路号）', explain: '第一位是被测变量（F 流量、P 压力、T 温度、L 液位、A 分析），后续字母是功能（T 变送、I 指示、C 控制、V 阀、S 开关、A 报警）。', why: '一套字母规则覆盖全厂仪表。', qc: '位号与仪表台账、回路图一致；功能字母错=理解错用途。', src: 'ISA-5.1' },
+  { id: 'in-tag', re: /^(?:FT|PT|TT|LT|AT|DT|ST|VT|ZT|XT|KT|ET|GT|HT|MT|RT|WT|YT|FI|PI|TI|LI|AI|DI|SI|VI|ZI|FV|PV|TV|LV|AV|XV|SV|PSV|PRV|SDV|BDV|MOV|CV|HV|FT|FIC|PIC|TIC|LIC|AIC)\s?-?\s?\d{2,4}\b/, zh: '仪表位号（功能字母+回路号）', explain: '第一位是被测变量（F 流量、P 压力、T 温度、L 液位、A 分析），后续字母是功能（T 变送、I 指示、C 控制、V 阀、S 开关、A 报警）。', why: '一套字母规则覆盖全厂仪表。', qc: '位号与仪表台账、回路图一致；功能字母错=理解错用途。', src: 'ISA-5.1' },
   { id: 'in-signal', re: /4\s?[-~]\s?20\s?mA|HART|MODBUS|PROFIBUS/i, zh: '信号制式（4-20mA/HART/总线）', explain: '4-20mA 模拟量，HART 在模拟量上叠数字信号。', why: '统一信号便于接入 DCS。', qc: '查回路供电方式（两线制/四线制）。', src: '—' },
   { id: 'in-range', re: /量程|RANGE\s?\d|\d+\s?[-~]\s?\d+\s?(?:kPa|MPa|bar|℃|°C|m3\/h)/i, zh: '量程', explain: '仪表可测范围。', why: '量程选小了测不到，选大了精度差。', qc: '查量程与工艺参数匹配，且工作点在 30~70% 区间最佳。', src: '—' },
   { id: 'in-accuracy', re: /精度\s?\d(\.\d)?\s?级|ACCURACY/i, zh: '精度等级', explain: '0.5 级表示误差 ±0.5%。', why: '—', qc: '查检定证书与精度等级。', src: '—' },

@@ -4987,7 +4987,9 @@ const MARK_COLOR = '#E11D48';
                 const results = groups.map(g => ({ g, r: _dimchainjs.checkDimensions.call(void 0, g) }))
                   .filter(x => x.r.chains.length > 0);
                 const flat = results.flatMap(x => x.r.chains.map(c => ({ ...c, size: x.g.length })))
-                  .sort((a, b) => b.total - a.total).slice(0, 6);
+                  // 只留像样的链：至少 4 段、总尺寸≥1000、且要么闭合要么差额能对上一个真实数字
+                  .filter(c => c.parts.length >= 4 && c.total >= 1000 && (c.closed || c.missing))
+                  .sort((a, b) => b.total - a.total).slice(0, 4);
                 if (!flat.length) return null;
                 return (
                   React.createElement('div', { className: "card",}
@@ -5072,9 +5074,9 @@ const MARK_COLOR = '#E11D48';
               , (() => {
                 const dg = _dwgkbjs.digest.call(void 0, items || []);
                 const G = dg.groups;
-                const titles = { lng: '罐体/液货舱', hull: '船体结构', weld: '焊接', section: '型材', steel: '材料',
+                const titles = { lng: '罐体/液货舱', struct: '结构（梁柱/节点/公差）', hull: '船体结构', weld: '焊接', section: '型材', steel: '材料',
                                  piping: '管系/阀门仪表', mark: '图面标记', dim: '尺寸与坡口', qc: '质量与检验' };
-                const order = ['lng', 'hull', 'weld', 'section', 'steel', 'piping', 'dim', 'mark', 'qc'];
+                const order = ['struct', 'lng', 'hull', 'weld', 'section', 'steel', 'piping', 'dim', 'mark', 'qc'];
                 const any = order.some(k => G[k] && G[k].length);
                 if (!any) return null;
                 return (
@@ -5082,6 +5084,13 @@ const MARK_COLOR = '#E11D48';
                     , React.createElement('div', { className: "section-title", style: { margin: '0 0 4px' },}, "图上标注说明")
                     , React.createElement('div', { className: "small", style: { color: '#8a8f98', marginBottom: 10 },}, "从图里认出 "
                        , dg.total, " 种标注，逐条给含义。资料库本地，不出手机。"
+                      , dg.dropped > 0 && React.createElement(React.Fragment, null, "（", dg.dropped, " 条置信度低，已排除不列）" )
+                    )
+                    , dg.generic > 0 && (
+                      React.createElement('div', { className: "small", style: { color: '#6b7280', marginBottom: 10, paddingLeft: 10, borderLeft: '3px solid #E3E8EF' },}, "另有 "
+                         , dg.generic, " 处纯数字（尺寸/板厚/间距，如 "  , dg.genericSample.slice(0, 4).join('、'), "）， 已并入尺寸链校验，不逐条列。"
+
+                      )
                     )
                     , order.filter(k => G[k] && G[k].length).map(k => (
                       React.createElement('div', { key: k, style: { marginBottom: 14 },}
@@ -5551,25 +5560,48 @@ const CAT_MAP = {
 } exports.explainAll = explainAll;
 
 // 汇总命中的知识类别，用于报告顶部
- function digest(items) {
+ function digest(items, opt = {}) {
+  const minConf = opt.minConf == null ? 70 : opt.minConf;
+  // 泛泛的数字类解释：不算「知识」，只统计数量，不逐条列
+  const GENERIC = /^(n-|f-int|f-dec|f-num|d-thk)/;
   const seen = new Map();
+  let generic = 0;
+  const genericSample = [];
+  let dropped = 0;
+
   for (const it of items) {
-    for (const h of lookup(it.text)) if (!seen.has(h.id)) seen.set(h.id, { ...h, sample: it.text });
+    const conf = typeof it.conf === 'number' ? it.conf : 90;
+    const hits = lookup(it.text);
+    if (!hits.length) continue;
+    if (conf < minConf) { dropped++; continue; }
+    // 已判定「两个标注粘在一起」的，不再按正常术语解释（否则会给出错误结论）
+    const stuck = hits.some(h => h.id === 'x-stuck');
+    for (const h of hits) {
+      if (stuck && h.id !== 'x-stuck') continue;
+      if (GENERIC.test(h.id)) { generic++; if (genericSample.length < 6) genericSample.push(it.text); continue; }
+      if (!seen.has(h.id)) seen.set(h.id, { ...h, sample: it.text });
+    }
   }
-  const groups = { weld: [], steel: [], section: [], piping: [], hull: [], lng: [], mark: [], qc: [], dim: [] };
+
+  const groups = { weld: [], struct: [], steel: [], section: [], piping: [], hull: [], lng: [], mark: [], qc: [], dim: [] };
   for (const h of seen.values()) {
     const id = h.id;
     if (/^(w-|wa-|ws-|p\d|g-|j-)/.test(id)) groups.weld.push(h);
     else if (/^sec-/.test(id)) groups.section.push(h);
-    else if (/^s-/.test(id)) groups.steel.push(h);
-    else if (/^(pi-|v-|i-)/.test(id)) groups.piping.push(h);
-    else if (/^h-/.test(id)) groups.hull.push(h);
-    else if (/^l-/.test(id)) groups.lng.push(h);
-    else if (/^m-/.test(id)) groups.mark.push(h);
-    else if (/^q-/.test(id)) groups.qc.push(h);
+    else if (/^s-|^mf-|^me-/.test(id)) groups.steel.push(h);
+    else if (/^(pi-|is-|px-|v-|vm-|i-|in-|fl-|fa-)/.test(id)) groups.piping.push(h);
+    else if (/^(sk-|sc-|st-|sf-)/.test(id)) groups.struct.push(h);
+    else if (/^(h-|hx-|sg-|sd-|sp-|op-|pr-)/.test(id)) groups.hull.push(h);
+    else if (/^(l-|lx-)/.test(id)) groups.lng.push(h);
+    else if (/^(m-|cv-|df-)/.test(id)) groups.mark.push(h);
+    else if (/^(q-|qm-|ti-|qm)/.test(id)) groups.qc.push(h);
     else groups.dim.push(h);
   }
-  return { groups, total: seen.size };
+  // 每组最多 6 条，避免长列表
+  for (const k of Object.keys(groups)) {
+    if (groups[k].length > 6) groups[k] = groups[k].slice(0, 6);
+  }
+  return { groups, total: seen.size, generic, genericSample, dropped };
 } exports.digest = digest;
 
 }, map: {"../data/dwgkb.js":"data/dwgkb.js","./wordform.js":"lib/wordform.js"} };
@@ -5577,6 +5609,7 @@ __mods["data/dwgkb.js"] = { fn: function(module, exports, require){ var React = 
 var _dwgkbext2js = require('./dwgkb-ext2.js');
 var _dwgkbext3js = require('./dwgkb-ext3.js');
 var _dwgkbext4js = require('./dwgkb-ext4.js');
+var _dwgkbext5js = require('./dwgkb-ext5.js');
 
 // 图纸解读资料库（离线、可审计、可增补）
 // 每条：re 匹配 → zh 名称 → explain 什么意思 → why 为什么这么设计 → qc 质检看什么 → src 依据
@@ -5756,7 +5789,7 @@ var _dwgkbext4js = require('./dwgkb-ext4.js');
 
  const WELD_SIZE = [
   { id: 'ws-z', re: /^z\s?\d{1,2}$/i, zh: 'z + 数字 = 角焊缝焊脚', explain: 'z 后面的数字是焊脚长度（mm），不是熔深、不是焊缝长度。上下各标一次＝双面角焊。', why: '角焊缝靠焊脚截面传力，焊脚直接决定承载能力，所以按焊脚验收而不是按焊了几道。', qc: '用焊脚尺逐条量：标 z13 就是 13mm，实测偏小即不合格。', src: 'GB/T 324-2008' },
-  { id: 'ws-a', re: /^a\s?\d{1,2}$/i, zh: 'a + 数字 = 角焊缝喉厚', explain: 'a 是焊缝的计算喉厚（mm），等于焊脚 × 0.7 左右。', why: '按喉厚计算强度更接近实际受力截面。', qc: 'a 与 z 是两种标法，别混：图上一旦用 a，就按喉厚验收。', src: 'GB/T 324-2008' },
+  { id: 'ws-a', re: /^a\s?\d{1,2}$/, zh: 'a + 数字 = 角焊缝喉厚', explain: 'a 是焊缝的计算喉厚（mm），等于焊脚 × 0.7 左右。', why: '按喉厚计算强度更接近实际受力截面。', qc: 'a 与 z 是两种标法，别混：图上一旦用 a，就按喉厚验收。', src: 'GB/T 324-2008' },
   { id: 'ws-pjp', re: /\bPJP\b/i, zh: 'PJP 部分熔透', explain: 'Partial Joint Penetration：开坡口但只要求焊到一定深度，不要求熔透到根部。', why: '该节点受力不需要焊透，全熔透反而热输入大、变形大、成本高。', qc: '不要按全熔透标准查。按图纸给的坡口深度/熔深验收，NDT 比例也不同。', src: 'AWS D1.1 / 船级社规范' },
   { id: 'ws-fp', re: /\bF\.?P\.?\b(?!\s*T)/i, zh: 'F.P. 全熔透', explain: 'Full Penetration：要求焊透到根部。', why: '受拉、疲劳关键节点必须全熔透，否则根部缺口成为裂纹源。', qc: '与 PJP 是两个等级，混做即重大偏差。查 UT/RT 比例。', src: 'AWS D1.1' },
   { id: 'ws-fpt', re: /F\.?P\.?\s*T-?\s*WELD|全熔透焊/i, zh: 'F.P. T-WELD 全熔透 T 型接头', explain: '两块板成 T 形相交，要求熔透到根部。', why: 'T 型接头根部是未熔合高发区，必须明确要求全熔透并配合清根。', qc: '查坡口型式、清根记录、UT 比例。', src: 'AWS D1.1' },
@@ -5781,7 +5814,7 @@ var _dwgkbext4js = require('./dwgkb-ext4.js');
 
 
  const MISC = [
-  { id: 'x-letter', re: /^[A-Z]$/, zh: '单个大写字母（剖切/详图代号）', explain: '图上单独的 A/B/C/D 通常是剖切线或详图的代号，与 SECTION A-A、DETAIL A1 对应。', why: '一张图有多个剖切位置，用字母区分，避免混淆。', qc: '顺着同名剖切线找对应剖面，找不到就是引用断裂（图有错）。', src: 'GB/T 4458' },
+  { id: 'x-letter', re: /^(?:[A-Z]|[A-Z]-[A-Z]|[A-Z]\d{1,2})$/, zh: '剖切/详图代号（A、A-A、A1 等）', explain: '图上单独的字母或 A-A、A1 是剖切线/详图代号，对应 SECTION A-A、DETAIL A1。不是图幅，也不是焊脚。', why: '一张图有多个剖切位置，用字母区分，避免混淆。', qc: '顺着同名剖切线找对应剖面，找不到就是引用断裂（图有错）。', src: 'GB/T 4458' },
   { id: 'x-num1', re: /^\d$/, zh: '单个数字', explain: '常为页号、序号、视图编号或零件号尾数。', why: '—', qc: '结合位置判断，别当尺寸。', src: '—' },
   { id: 'x-stuck', re: /^[A-Z]{2}\d{4,6}\.?\d*$/, zh: '疑似两个标注被粘在一起', explain: '形如 SH1825.3，很可能是 SH18 与 25.3 两个相邻标注被识别成一块。', why: '字距太近时 OCR 会把两个框合并。', qc: '这类要人工核对原图，别直接采用。', src: '—' },
   { id: 'x-unit-mm', re: /^(mm|MM|毫米)$/, zh: '单位 mm', explain: '图纸默认单位是毫米。', why: '中国图纸不加单位也默认 mm。', qc: '英制图纸会另标 inch/"，注意区分。', src: 'GB/T 4458.4' }
@@ -5791,10 +5824,10 @@ var _dwgkbext4js = require('./dwgkb-ext4.js');
   ...exports.WELD_BASIC, ...exports.WELD_AUX, ...exports.WELD_SUPP, ...exports.WELD_PROCESS, ...exports.GROOVES, ...exports.JOINTS,
   ...exports.STEEL, ...exports.SECTIONS, ...exports.PIPING, ...exports.VALVES, ...exports.INSTR, ...exports.HULL, ...exports.LNG, ...exports.MARKS,
   ...exports.DIMRULES, ...exports.QC_ABBR, ...exports.WELD_SIZE, ...exports.STRUCT_EXTRA, ...exports.NUM_RULES,
-  ..._dwgkbextjs.KB_EXT_ALL, ..._dwgkbext2js.KB_EXT2, ..._dwgkbext3js.KB_EXT3, ..._dwgkbext4js.KB_EXT4, ...exports.MISC
+  ..._dwgkbextjs.KB_EXT_ALL, ..._dwgkbext2js.KB_EXT2, ..._dwgkbext3js.KB_EXT3, ..._dwgkbext4js.KB_EXT4, ..._dwgkbext5js.KB_EXT5, ...exports.MISC
 ]; exports.KB_ALL = KB_ALL;
 
-}, map: {"./dwgkb-ext.js":"data/dwgkb-ext.js","./dwgkb-ext2.js":"data/dwgkb-ext2.js","./dwgkb-ext3.js":"data/dwgkb-ext3.js","./dwgkb-ext4.js":"data/dwgkb-ext4.js"} };
+}, map: {"./dwgkb-ext.js":"data/dwgkb-ext.js","./dwgkb-ext2.js":"data/dwgkb-ext2.js","./dwgkb-ext3.js":"data/dwgkb-ext3.js","./dwgkb-ext4.js":"data/dwgkb-ext4.js","./dwgkb-ext5.js":"data/dwgkb-ext5.js"} };
 __mods["data/dwgkb-ext.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 资料库扩充包：焊接位置、材料、型材、管系、船体、形位公差、质量标准
 // 与 dwgkb.js 同一套字段：re 匹配 / zh 名称 / explain 含义 / why 为什么 / qc 质检 / src 依据
 
@@ -5912,7 +5945,7 @@ __mods["data/dwgkb-ext.js"] = { fn: function(module, exports, require){ var Reac
  const CONV = [
   { id: 'cv-proj1', re: /第一角|FIRST\s?ANGLE/i, zh: '第一角投影', explain: '中国/欧洲常用：视图放在物体后面。', why: '决定视图摆放关系。', qc: '投影法看错会把左右/上下弄反。', src: 'GB/T 14692' },
   { id: 'cv-proj3', re: /第三角|THIRD\s?ANGLE/i, zh: '第三角投影', explain: '美/日常用：视图放在物体前面。', why: '同上。', qc: '进口图纸常见，注意区分。', src: '—' },
-  { id: 'cv-sheet', re: /\bA[0-4]\b(?=\s*[x×]|\s*幅面|\s*$)/, zh: '图幅 A0~A4', explain: 'A0 最大（1189×841），每降一号面积减半。', why: '决定内容密度与读图所需分辨率。', qc: 'A1/A0 整张拍字会很小，需分块。', src: 'GB/T 14689' },
+  { id: 'cv-sheet', re: /\bA[0-4]\b(?=\s*(?:[x×]\s*\d|\s*幅面|\s*号图纸|\s*图纸))/, zh: '图幅 A0~A4', explain: 'A0 最大（1189×841），每降一号面积减半。', why: '决定内容密度与读图所需分辨率。', qc: 'A1/A0 整张拍字会很小，需分块。', src: 'GB/T 14689' },
   { id: 'cv-bom2', re: /明细栏|明细表/i, zh: '明细栏', explain: '标题栏上方的零件清单。', why: '—', qc: '与球标逐一对账。', src: '—' },
   { id: 'cv-note', re: /技术要求|NOTE[S]?\s*[:：]/i, zh: '技术要求 / 注释', explain: '图纸右下或左侧的文字条款。', why: '装不下的要求都写这里。', qc: '技术要求常被忽略，但材料、热处理、检验比例都在里面。', src: '—' },
   { id: 'cv-rev-tri', re: /△|变更标记|修改标记/i, zh: '变更标记', explain: '修改处用三角或云线标出。', why: '提示与旧版差异。', qc: '按变更单核对修改处，别按旧版施工。', src: '—' }
@@ -5930,7 +5963,7 @@ __mods["data/dwgkb-ext2.js"] = { fn: function(module, exports, require){ var Rea
  const WPS_PARAMS = [
   { id: 'wq-root', re: /ROOT\s?GAP|根部间隙/i, zh: '根部间隙', explain: '组对时两板根部的空隙（mm）。', why: '留间隙才能焊到根部。', qc: '超差是最常见的装配缺陷，必须逐条量。', src: '—' },
   { id: 'wq-angle', re: /INCLUDED\s?ANGLE|坡口角|GROOVE\s?ANGLE/i, zh: '坡口角度', explain: 'V/U 形两坡口面的夹角。', why: '决定焊枪能否伸到根部。', qc: '角度小焊不到根部，角度大填充量大变形大。', src: 'GB/T 985.1' },
-  { id: 'wq-current', re: /CURRENT|电流|\bA\b(?=\s*$)/i, zh: '焊接电流（A）', explain: '决定熔深与熔敷率。', why: '电流过大烧穿、过小未熔合。', qc: '现场查电流表读数是否在 WPS 范围内。', src: '—' },
+  { id: 'wq-current', re: /CURRENT\s?[:：]?\s?\d|\d+\s?[-~]\s?\d+\s?A\b|焊接电流/i, zh: '焊接电流（A）', explain: '决定熔深与熔敷率。', why: '电流过大烧穿、过小未熔合。', qc: '现场查电流表读数是否在 WPS 范围内。', src: '—' },
   { id: 'wq-voltage', re: /VOLTAGE|电压|\bV\b(?=\s*$)/i, zh: '电弧电压（V）', explain: '影响弧长与焊缝成形。', why: '电压高＝弧长、熔宽大、易咬边。', qc: '查电压表，与电流配合看。', src: '—' },
   { id: 'wq-speed', re: /TRAVEL\s?SPEED|焊接速度/i, zh: '焊接速度', explain: '单位时间焊缝长度。', why: '影响线能量与熔深。', qc: '过快未熔合，过慢烧穿变形。', src: '—' },
   { id: 'wq-preheat', re: /PREHEAT|预热/i, zh: '预热温度', explain: '焊前把母材加热到指定温度。', why: '降低冷却速度，防氢致冷裂纹（厚板、高强钢必做）。', qc: '现场实测记录，低于要求不得开焊。', src: '—' },
@@ -6009,7 +6042,7 @@ __mods["data/dwgkb-ext3.js"] = { fn: function(module, exports, require){ var Rea
   { id: 'st-cb', re: /\bCB\s?\/?\s?T?\s?\d{3,5}(?:[-—]\d{2,4})?\b/, zh: '船舶行业标准 CB/CB/T', explain: '船舶工业行业标准。', why: '船用件优先执行行标。', qc: '查是否为现行版本。', src: '—' },
   { id: 'st-jb', re: /\bJB\s?\/?\s?T?\s?\d{2,5}(?:[-—]\d{2,4})?\b/, zh: '机械行业标准 JB/JB/T', explain: '机械工业行业标准。', why: '通用机械件。', qc: '查现行版本。', src: '—' },
   { id: 'st-hg', re: /\bHG\s?\/?\s?T?\s?\d{3,5}(?:[-—]\d{2,4})?\b/, zh: '化工行业标准 HG/HG/T', explain: '石化管道法兰常用 HG/T 20592 系列。', why: '化工项目法兰垫片标准。', qc: '与项目采用的标准体系一致，不能混 ANSI。', src: '—' },
-  { id: 'st-sh', re: /\bSH\s?\/?\s?T?\s?\d{3,5}(?:[-—]\d{2,4})?\b/, zh: '石化行业标准 SH/SH/T', explain: '石化工程建设标准。', why: '—', qc: '—', src: '—' },
+  { id: 'st-sh', re: /\bSH\s?\/\s?T\s?\d{3,5}(?:[-—]\d{2,4})?\b/, zh: '石化行业标准 SH/SH/T', explain: '石化工程建设标准。', why: '—', qc: '—', src: '—' },
   { id: 'st-astm', re: /\bASTM\s?[A-Z]\d{1,4}(?:[-—]\d{2,4})?\b/, zh: 'ASTM 美国材料标准', explain: 'A 开头是黑色金属（A36/A106/A312），D 是塑料/涂装，E 是试验方法。', why: '国际项目通用。', qc: '查具体牌号的化学成分与力学要求。', src: 'ASTM' },
   { id: 'st-asme', re: /\bASME\s?(?:B|VIII|IX|SEC)[\s.]*\w*/i, zh: 'ASME 美国机械工程师标准', explain: 'B16.5 法兰、B36.10 管径、VIII 压力容器、IX 焊接。', why: '压力容器与管系的国际基准。', qc: 'ASME IX 对应焊工与工艺评定。', src: 'ASME' },
   { id: 'st-api', re: /\bAPI\s?(?:5L|6D|610|650|598|1101)\b/i, zh: 'API 美国石油学会标准', explain: '5L 管线管、610 泵、650 储罐。', why: '油气行业强制。', qc: '—', src: 'API' },
@@ -6067,7 +6100,7 @@ __mods["data/dwgkb-ext3.js"] = { fn: function(module, exports, require){ var Rea
 ]; exports.ELEC = ELEC;
 
  const INST = [
-  { id: 'in-tag', re: /\b(F|P|T|L|A|D|S|V|Z|X|K|E|G|H|M|R|W|Y)[A-Z]{1,2}\s?-?\s?\d{2,4}[A-Z]?\b/, zh: '仪表位号（功能字母+回路号）', explain: '第一位是被测变量（F 流量、P 压力、T 温度、L 液位、A 分析），后续字母是功能（T 变送、I 指示、C 控制、V 阀、S 开关、A 报警）。', why: '一套字母规则覆盖全厂仪表。', qc: '位号与仪表台账、回路图一致；功能字母错=理解错用途。', src: 'ISA-5.1' },
+  { id: 'in-tag', re: /^(?:FT|PT|TT|LT|AT|DT|ST|VT|ZT|XT|KT|ET|GT|HT|MT|RT|WT|YT|FI|PI|TI|LI|AI|DI|SI|VI|ZI|FV|PV|TV|LV|AV|XV|SV|PSV|PRV|SDV|BDV|MOV|CV|HV|FT|FIC|PIC|TIC|LIC|AIC)\s?-?\s?\d{2,4}\b/, zh: '仪表位号（功能字母+回路号）', explain: '第一位是被测变量（F 流量、P 压力、T 温度、L 液位、A 分析），后续字母是功能（T 变送、I 指示、C 控制、V 阀、S 开关、A 报警）。', why: '一套字母规则覆盖全厂仪表。', qc: '位号与仪表台账、回路图一致；功能字母错=理解错用途。', src: 'ISA-5.1' },
   { id: 'in-signal', re: /4\s?[-~]\s?20\s?mA|HART|MODBUS|PROFIBUS/i, zh: '信号制式（4-20mA/HART/总线）', explain: '4-20mA 模拟量，HART 在模拟量上叠数字信号。', why: '统一信号便于接入 DCS。', qc: '查回路供电方式（两线制/四线制）。', src: '—' },
   { id: 'in-range', re: /量程|RANGE\s?\d|\d+\s?[-~]\s?\d+\s?(?:kPa|MPa|bar|℃|°C|m3\/h)/i, zh: '量程', explain: '仪表可测范围。', why: '量程选小了测不到，选大了精度差。', qc: '查量程与工艺参数匹配，且工作点在 30~70% 区间最佳。', src: '—' },
   { id: 'in-accuracy', re: /精度\s?\d(\.\d)?\s?级|ACCURACY/i, zh: '精度等级', explain: '0.5 级表示误差 ±0.5%。', why: '—', qc: '查检定证书与精度等级。', src: '—' },
@@ -6230,6 +6263,56 @@ __mods["data/dwgkb-ext4.js"] = { fn: function(module, exports, require){ var Rea
   ...exports.PRINCIPAL, ...exports.SUBDIV, ...exports.SPACES, ...exports.OPENING, ...exports.FIRE,
   ...exports.SAFETY_DEV, ...exports.TEST_INSP, ...exports.CORROSION, ...exports.STRENGTH
 ]; exports.KB_EXT4 = KB_EXT4;
+
+}, map: {} };
+__mods["data/dwgkb-ext5.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 扩充包 5：结构（钢结构 / 船体结构 / 节点与装配）
+// 用户不只做管系，也做结构，所以结构要作为独立一类
+
+ const ST_SUBJECT = [
+  { id: 'sk-beam', re: /梁|BEAM(?!\s*WELD)/i, zh: '梁', explain: '承受弯曲的水平构件。', why: '弯矩沿梁分布，翼板承弯、腹板承剪。', qc: '查翼板与腹板厚度、拼接位置（避开最大弯矩区）。', src: 'GB 50017' },
+  { id: 'sk-column', re: /柱|COLUMN/i, zh: '柱', explain: '承受轴压的竖向构件。', why: '失稳往往先于屈服。', qc: '查长细比、垂直度、柱脚连接。', src: 'GB 50017' },
+  { id: 'sk-girder', re: /主梁|次梁|格构|GIRDER/i, zh: '主梁 / 次梁', explain: '主梁承次梁传来的荷载。', why: '传力路径分层。', qc: '查主次梁连接做法（铰接/刚接）。', src: '—' },
+  { id: 'sk-brace', re: /支撑|BRACE|斜撑/i, zh: '支撑（斜撑）', explain: '提供侧向刚度的斜向构件。', why: '抵抗风与地震。', qc: '查端部连接与长细比。', src: '—' },
+  { id: 'sk-truss', re: /桁架|TRUSS/i, zh: '桁架', explain: '由杆件组成的三角形网格结构。', why: '杆件只受轴力，用料省。', qc: '查节点板与杆件偏心。', src: '—' },
+  { id: 'sk-purlin', re: /檩条|PURLIN/i, zh: '檩条', explain: '屋面/墙面支承压型板的横向构件。', why: '—', qc: '查规格、间距、与刚架的连接。', src: '—' },
+  { id: 'sk-plate-g', re: /节点板|GUSSET/i, zh: '节点板', explain: '连接多根杆件的板。', why: '把汇交杆件的力传开。', qc: '查板厚、螺栓/焊缝布置、是否偏心。', src: '—' },
+  { id: 'sk-stiff', re: /加劲肋|STIFFENER/i, zh: '加劲肋', explain: '贴在腹板上的小板，防局部屈曲。', why: '腹板受压区易失稳。', qc: '查间距、与腹板的焊缝（通常角焊）。', src: 'GB 50017' },
+  { id: 'sk-webhole', re: /腹板开孔|WEB\s?OPENING/i, zh: '腹板开孔', explain: '为穿管或减重在腹板开洞。', why: '—', qc: '查开孔位置（避开高剪区）与补强。', src: '—' },
+  { id: 'sk-corbel', re: /牛腿|CORBEL/i, zh: '牛腿', explain: '柱上挑出的支承构件。', why: '支承吊车梁或平台梁。', qc: '查焊缝（多为全熔透）与加劲。', src: '—' },
+  { id: 'sk-base', re: /柱脚|BASE\s?PLATE/i, zh: '柱脚/底板', explain: '柱与基础的连接板。', why: '把柱的轴力与弯矩传给基础。', qc: '查地脚螺栓位置、灌浆、二次浇筑。', src: '—' },
+  { id: 'sk-anchor-bolt', re: /地脚螺栓|ANCHOR\s?BOLT/i, zh: '地脚螺栓', explain: '把结构固定在混凝土基础上。', why: '—', qc: '查埋深、垂直度、螺纹保护。', src: '—' }
+]; exports.ST_SUBJECT = ST_SUBJECT;
+
+ const ST_CONN = [
+  { id: 'sc-weld-conn', re: /焊接连接|WELDED\s?CONN/i, zh: '焊接连接', explain: '构件直接焊死。', why: '刚度大、传力直接。', qc: '查焊缝等级与探伤比例。', src: 'GB 50017' },
+  { id: 'sc-bolt-conn', re: /螺栓连接|BOLTED\s?CONN/i, zh: '螺栓连接', explain: '用螺栓连接，可拆装。', why: '现场安装方便。', qc: '查螺栓等级、孔径、终拧扭矩。', src: '—' },
+  { id: 'sc-hybrid', re: /栓焊|HYBRID/i, zh: '栓焊混合连接', explain: '同一节点同时用螺栓与焊缝。', why: '兼顾刚度和安装。', qc: '查施工顺序：先栓后焊或先焊后栓，按图要求。', src: '—' },
+  { id: 'sc-pin', re: /铰接|PINNED/i, zh: '铰接', explain: '只传力不传弯矩。', why: '允许转动，减少次应力。', qc: '查是否真的只按铰接做法（多焊了会变刚接）。', src: '—' },
+  { id: 'sc-rigid', re: /刚接|RIGID/i, zh: '刚接', explain: '同时传力与弯矩。', why: '框架抗侧刚度靠它。', qc: '多为全熔透，查探伤。', src: '—' },
+  { id: 'sc-slip', re: /摩擦面|抗滑移|SLIP\s?FACTOR/i, zh: '摩擦面/抗滑移系数', explain: '高强螺栓靠板面摩擦传力，系数取决于表面处理。', why: '—', qc: '查喷砂/除锈处理与抗滑移系数试验报告。', src: 'GB 50205' },
+  { id: 'sc-hole', re: /螺栓孔|孔距|HOLE\s?GAGE/i, zh: '螺栓孔/孔距', explain: '孔的间距与边距。', why: '—', qc: '查孔距偏差；错孔不得随意扩孔，需按规定处理。', src: 'GB 50205' }
+]; exports.ST_CONN = ST_CONN;
+
+ const ST_TOL = [
+  { id: 'st-vert', re: /垂直度偏差|柱垂直度/i, zh: '柱垂直度允许偏差', explain: '柱轴线偏离铅垂的允许值。', why: '倾斜会造成附加弯矩。', qc: '用经纬仪测，按规范逐根验收。', src: 'GB 50205' },
+  { id: 'st-elev', re: /标高偏差|ELEVATION\s?TOL/i, zh: '标高允许偏差', explain: '安装标高的允许误差。', why: '影响后续设备就位。', qc: '用水准仪测。', src: 'GB 50205' },
+  { id: 'st-span', re: /跨距|SPAN\s?TOL/i, zh: '跨距偏差', explain: '柱距/跨度的允许误差。', why: '—', qc: '查尺量记录。', src: 'GB 50205' },
+  { id: 'st-straight', re: /直线度|弯曲矢高|STRAIGHTNESS/i, zh: '直线度/弯曲矢高', explain: '构件轴线的弯曲量。', why: '初始弯曲降低承载力。', qc: '查构件出厂验收与安装前复检。', src: '—' },
+  { id: 'st-fit', re: /错边|对口错边|MISALIGNMENT/i, zh: '错边', explain: '两板对接时的错开量。', why: '错边造成应力集中。', qc: '查错边量（一般 ≤10% 板厚且 ≤3mm）。', src: '—' },
+  { id: 'st-gap', re: /间隙|GAP\s?\d/i, zh: '装配间隙', explain: '构件对接时的缝隙。', why: '影响焊接质量。', qc: '逐处量，超差要修配不得强行组装。', src: '—' }
+]; exports.ST_TOL = ST_TOL;
+
+ const ST_FAB = [
+  { id: 'sf-jig', re: /胎架|JIG|胎位/i, zh: '胎架', explain: '制作时支撑构件的定型支架。', why: '保证形状与尺寸一致。', qc: '查胎架刚度与精度，长期使用会变形。', src: '—' },
+  { id: 'sf-dog', re: /马脚|卡马|DOG/i, zh: '马脚/卡马', explain: '临时焊上的定位铁件。', why: '固定装配位置。', qc: '完工必须割除并打磨补焊，残留＝缺陷。', src: '—' },
+  { id: 'sf-allow', re: /余量|补偿量|ALLOWANCE/i, zh: '余量/补偿量', explain: '预留的加工量，抵焊接收缩。', why: '—', qc: '查下料单与工艺是否一致。', src: '—' },
+  { id: 'sf-correct', re: /矫正|火工|FLAME\s?CORRECT/i, zh: '矫正（火焰/机械）', explain: '用加热或机械力把变形拉回。', why: '—', qc: '火焰矫正温度与冷却方式要按工艺，超温会改材质。', src: '—' },
+  { id: 'sf-seq', re: /焊接顺序|WELD\s?SEQUENCE/i, zh: '焊接顺序', explain: '多道焊缝的施焊次序。', why: '顺序错＝变形大、残余应力高。', qc: '查工艺交底与现场执行（对称、分段退焊）。', src: '—' },
+  { id: 'sf-assy', re: /预装|预拼装|TRIAL\s?ASSEMBLY/i, zh: '预装/预拼装', explain: '出厂前先装一遍验证。', why: '避免现场装不上。', qc: '查预装记录与问题闭环。', src: '—' },
+  { id: 'sf-lift', re: /吊装|LIFTING|翻身/i, zh: '吊装/翻身', explain: '起吊与翻转作业。', why: '—', qc: '查吊点、吊耳规格、吊装方案与受力核算。', src: '—' }
+]; exports.ST_FAB = ST_FAB;
+
+ const KB_EXT5 = [...exports.ST_SUBJECT, ...exports.ST_CONN, ...exports.ST_TOL, ...exports.ST_FAB]; exports.KB_EXT5 = KB_EXT5;
 
 }, map: {} };
 __mods["lib/wordform.js"] = { fn: function(module, exports, require){ var React = window.React; "use strict";Object.defineProperty(exports, "__esModule", {value: true});// 词形兜底：词库没有也能判断「这是什么类东西」

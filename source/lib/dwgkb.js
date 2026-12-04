@@ -126,23 +126,46 @@ export function explainAll(items, limit = 2) {
 }
 
 // 汇总命中的知识类别，用于报告顶部
-export function digest(items) {
+export function digest(items, opt = {}) {
+  const minConf = opt.minConf == null ? 70 : opt.minConf;
+  // 泛泛的数字类解释：不算「知识」，只统计数量，不逐条列
+  const GENERIC = /^(n-|f-int|f-dec|f-num|d-thk)/;
   const seen = new Map();
+  let generic = 0;
+  const genericSample = [];
+  let dropped = 0;
+
   for (const it of items) {
-    for (const h of lookup(it.text)) if (!seen.has(h.id)) seen.set(h.id, { ...h, sample: it.text });
+    const conf = typeof it.conf === 'number' ? it.conf : 90;
+    const hits = lookup(it.text);
+    if (!hits.length) continue;
+    if (conf < minConf) { dropped++; continue; }
+    // 已判定「两个标注粘在一起」的，不再按正常术语解释（否则会给出错误结论）
+    const stuck = hits.some(h => h.id === 'x-stuck');
+    for (const h of hits) {
+      if (stuck && h.id !== 'x-stuck') continue;
+      if (GENERIC.test(h.id)) { generic++; if (genericSample.length < 6) genericSample.push(it.text); continue; }
+      if (!seen.has(h.id)) seen.set(h.id, { ...h, sample: it.text });
+    }
   }
-  const groups = { weld: [], steel: [], section: [], piping: [], hull: [], lng: [], mark: [], qc: [], dim: [] };
+
+  const groups = { weld: [], struct: [], steel: [], section: [], piping: [], hull: [], lng: [], mark: [], qc: [], dim: [] };
   for (const h of seen.values()) {
     const id = h.id;
     if (/^(w-|wa-|ws-|p\d|g-|j-)/.test(id)) groups.weld.push(h);
     else if (/^sec-/.test(id)) groups.section.push(h);
-    else if (/^s-/.test(id)) groups.steel.push(h);
-    else if (/^(pi-|v-|i-)/.test(id)) groups.piping.push(h);
-    else if (/^h-/.test(id)) groups.hull.push(h);
-    else if (/^l-/.test(id)) groups.lng.push(h);
-    else if (/^m-/.test(id)) groups.mark.push(h);
-    else if (/^q-/.test(id)) groups.qc.push(h);
+    else if (/^s-|^mf-|^me-/.test(id)) groups.steel.push(h);
+    else if (/^(pi-|is-|px-|v-|vm-|i-|in-|fl-|fa-)/.test(id)) groups.piping.push(h);
+    else if (/^(sk-|sc-|st-|sf-)/.test(id)) groups.struct.push(h);
+    else if (/^(h-|hx-|sg-|sd-|sp-|op-|pr-)/.test(id)) groups.hull.push(h);
+    else if (/^(l-|lx-)/.test(id)) groups.lng.push(h);
+    else if (/^(m-|cv-|df-)/.test(id)) groups.mark.push(h);
+    else if (/^(q-|qm-|ti-|qm)/.test(id)) groups.qc.push(h);
     else groups.dim.push(h);
   }
-  return { groups, total: seen.size };
+  // 每组最多 6 条，避免长列表
+  for (const k of Object.keys(groups)) {
+    if (groups[k].length > 6) groups[k] = groups[k].slice(0, 6);
+  }
+  return { groups, total: seen.size, generic, genericSample, dropped };
 }

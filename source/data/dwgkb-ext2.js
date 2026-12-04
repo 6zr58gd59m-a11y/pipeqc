@@ -4,7 +4,7 @@
 export const WPS_PARAMS = [
   { id: 'wq-root', re: /ROOT\s?GAP|根部间隙/i, zh: '根部间隙', explain: '组对时两板根部的空隙（mm）。', why: '留间隙才能焊到根部。', qc: '超差是最常见的装配缺陷，必须逐条量。', src: '—' },
   { id: 'wq-angle', re: /INCLUDED\s?ANGLE|坡口角|GROOVE\s?ANGLE/i, zh: '坡口角度', explain: 'V/U 形两坡口面的夹角。', why: '决定焊枪能否伸到根部。', qc: '角度小焊不到根部，角度大填充量大变形大。', src: 'GB/T 985.1' },
-  { id: 'wq-current', re: /CURRENT|电流|\bA\b(?=\s*$)/i, zh: '焊接电流（A）', explain: '决定熔深与熔敷率。', why: '电流过大烧穿、过小未熔合。', qc: '现场查电流表读数是否在 WPS 范围内。', src: '—' },
+  { id: 'wq-current', re: /CURRENT\s?[:：]?\s?\d|\d+\s?[-~]\s?\d+\s?A\b|焊接电流/i, zh: '焊接电流（A）', explain: '决定熔深与熔敷率。', why: '电流过大烧穿、过小未熔合。', qc: '现场查电流表读数是否在 WPS 范围内。', src: '—' },
   { id: 'wq-voltage', re: /VOLTAGE|电压|\bV\b(?=\s*$)/i, zh: '电弧电压（V）', explain: '影响弧长与焊缝成形。', why: '电压高＝弧长、熔宽大、易咬边。', qc: '查电压表，与电流配合看。', src: '—' },
   { id: 'wq-speed', re: /TRAVEL\s?SPEED|焊接速度/i, zh: '焊接速度', explain: '单位时间焊缝长度。', why: '影响线能量与熔深。', qc: '过快未熔合，过慢烧穿变形。', src: '—' },
   { id: 'wq-preheat', re: /PREHEAT|预热/i, zh: '预热温度', explain: '焊前把母材加热到指定温度。', why: '降低冷却速度，防氢致冷裂纹（厚板、高强钢必做）。', qc: '现场实测记录，低于要求不得开焊。', src: '—' },

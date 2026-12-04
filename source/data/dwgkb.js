@@ -2,6 +2,7 @@ import { KB_EXT_ALL } from './dwgkb-ext.js';
 import { KB_EXT2 } from './dwgkb-ext2.js';
 import { KB_EXT3 } from './dwgkb-ext3.js';
 import { KB_EXT4 } from './dwgkb-ext4.js';
+import { KB_EXT5 } from './dwgkb-ext5.js';
 
 // 图纸解读资料库（离线、可审计、可增补）
 // 每条：re 匹配 → zh 名称 → explain 什么意思 → why 为什么这么设计 → qc 质检看什么 → src 依据
@@ -181,7 +182,7 @@ export const QC_ABBR = [
 
 export const WELD_SIZE = [
   { id: 'ws-z', re: /^z\s?\d{1,2}$/i, zh: 'z + 数字 = 角焊缝焊脚', explain: 'z 后面的数字是焊脚长度（mm），不是熔深、不是焊缝长度。上下各标一次＝双面角焊。', why: '角焊缝靠焊脚截面传力，焊脚直接决定承载能力，所以按焊脚验收而不是按焊了几道。', qc: '用焊脚尺逐条量：标 z13 就是 13mm，实测偏小即不合格。', src: 'GB/T 324-2008' },
-  { id: 'ws-a', re: /^a\s?\d{1,2}$/i, zh: 'a + 数字 = 角焊缝喉厚', explain: 'a 是焊缝的计算喉厚（mm），等于焊脚 × 0.7 左右。', why: '按喉厚计算强度更接近实际受力截面。', qc: 'a 与 z 是两种标法，别混：图上一旦用 a，就按喉厚验收。', src: 'GB/T 324-2008' },
+  { id: 'ws-a', re: /^a\s?\d{1,2}$/, zh: 'a + 数字 = 角焊缝喉厚', explain: 'a 是焊缝的计算喉厚（mm），等于焊脚 × 0.7 左右。', why: '按喉厚计算强度更接近实际受力截面。', qc: 'a 与 z 是两种标法，别混：图上一旦用 a，就按喉厚验收。', src: 'GB/T 324-2008' },
   { id: 'ws-pjp', re: /\bPJP\b/i, zh: 'PJP 部分熔透', explain: 'Partial Joint Penetration：开坡口但只要求焊到一定深度，不要求熔透到根部。', why: '该节点受力不需要焊透，全熔透反而热输入大、变形大、成本高。', qc: '不要按全熔透标准查。按图纸给的坡口深度/熔深验收，NDT 比例也不同。', src: 'AWS D1.1 / 船级社规范' },
   { id: 'ws-fp', re: /\bF\.?P\.?\b(?!\s*T)/i, zh: 'F.P. 全熔透', explain: 'Full Penetration：要求焊透到根部。', why: '受拉、疲劳关键节点必须全熔透，否则根部缺口成为裂纹源。', qc: '与 PJP 是两个等级，混做即重大偏差。查 UT/RT 比例。', src: 'AWS D1.1' },
   { id: 'ws-fpt', re: /F\.?P\.?\s*T-?\s*WELD|全熔透焊/i, zh: 'F.P. T-WELD 全熔透 T 型接头', explain: '两块板成 T 形相交，要求熔透到根部。', why: 'T 型接头根部是未熔合高发区，必须明确要求全熔透并配合清根。', qc: '查坡口型式、清根记录、UT 比例。', src: 'AWS D1.1' },
@@ -206,7 +207,7 @@ export const NUM_RULES = [
 
 
 export const MISC = [
-  { id: 'x-letter', re: /^[A-Z]$/, zh: '单个大写字母（剖切/详图代号）', explain: '图上单独的 A/B/C/D 通常是剖切线或详图的代号，与 SECTION A-A、DETAIL A1 对应。', why: '一张图有多个剖切位置，用字母区分，避免混淆。', qc: '顺着同名剖切线找对应剖面，找不到就是引用断裂（图有错）。', src: 'GB/T 4458' },
+  { id: 'x-letter', re: /^(?:[A-Z]|[A-Z]-[A-Z]|[A-Z]\d{1,2})$/, zh: '剖切/详图代号（A、A-A、A1 等）', explain: '图上单独的字母或 A-A、A1 是剖切线/详图代号，对应 SECTION A-A、DETAIL A1。不是图幅，也不是焊脚。', why: '一张图有多个剖切位置，用字母区分，避免混淆。', qc: '顺着同名剖切线找对应剖面，找不到就是引用断裂（图有错）。', src: 'GB/T 4458' },
   { id: 'x-num1', re: /^\d$/, zh: '单个数字', explain: '常为页号、序号、视图编号或零件号尾数。', why: '—', qc: '结合位置判断，别当尺寸。', src: '—' },
   { id: 'x-stuck', re: /^[A-Z]{2}\d{4,6}\.?\d*$/, zh: '疑似两个标注被粘在一起', explain: '形如 SH1825.3，很可能是 SH18 与 25.3 两个相邻标注被识别成一块。', why: '字距太近时 OCR 会把两个框合并。', qc: '这类要人工核对原图，别直接采用。', src: '—' },
   { id: 'x-unit-mm', re: /^(mm|MM|毫米)$/, zh: '单位 mm', explain: '图纸默认单位是毫米。', why: '中国图纸不加单位也默认 mm。', qc: '英制图纸会另标 inch/"，注意区分。', src: 'GB/T 4458.4' }
@@ -216,5 +217,5 @@ export const KB_ALL = [
   ...WELD_BASIC, ...WELD_AUX, ...WELD_SUPP, ...WELD_PROCESS, ...GROOVES, ...JOINTS,
   ...STEEL, ...SECTIONS, ...PIPING, ...VALVES, ...INSTR, ...HULL, ...LNG, ...MARKS,
   ...DIMRULES, ...QC_ABBR, ...WELD_SIZE, ...STRUCT_EXTRA, ...NUM_RULES,
-  ...KB_EXT_ALL, ...KB_EXT2, ...KB_EXT3, ...KB_EXT4, ...MISC
+  ...KB_EXT_ALL, ...KB_EXT2, ...KB_EXT3, ...KB_EXT4, ...KB_EXT5, ...MISC
 ];
