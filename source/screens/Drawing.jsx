@@ -3,6 +3,7 @@ import { translateLines } from '../lib/translate.js';
 import { CATS, CAT_ORDER, annotate, summarize, toTSV } from '../lib/dwgparse.js';
 import { digest } from '../lib/dwgkb.js';
 import { checkDimensions } from '../lib/dimchain.js';
+import { segmentViews, describeLayout } from '../lib/layout.js';
 import { findTerms, glossaryTranslate } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
 import { LEVELS } from '../data/knowledge.js';
@@ -899,6 +900,29 @@ export default function Drawing({ toast }) {
                   {report.stats.warn > 0 && <span className="tag warn">待核 {report.stats.warn}</span>}
                 </div>
               </div>
+
+              {(() => {
+                const lay = segmentViews(items || []);
+                if (!lay.views || !lay.views.length) return null;
+                return (
+                  <div className="card">
+                    <div className="section-title" style={{ margin: '0 0 4px' }}>这张图的版面</div>
+                    <div className="small" style={{ color: '#8a8f98', marginBottom: 10 }}>{describeLayout(lay)}</div>
+                    {lay.views.map((v, i) => (
+                      <div key={i} style={{ marginBottom: 12, paddingLeft: 10, borderLeft: '3px solid #0B6BCB' }}>
+                        <div style={{ fontWeight: 600, fontSize: 14 }}>
+                          {i + 1}. {({ title: '标题栏', bom: '材料表', main: '主视图', view: '视图', section: '剖面/详图', detail: '详图', dims: '尺寸标注区', other: '其它' })[v.type] || v.type}
+                          <span className="small" style={{ color: '#9aa0a8', marginLeft: 8 }}>{v.count} 条文字</span>
+                        </div>
+                        <div className="small" style={{ lineHeight: 1.7 }}>{v.hint}</div>
+                        <div className="small" style={{ color: '#9aa0a8' }}>
+                          内容：{v.texts.slice(0, 8).join('　')}{v.texts.length > 8 ? ' …' : ''}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
 
               {(() => {
                 const dc = checkDimensions(items || []);
