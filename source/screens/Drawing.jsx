@@ -4,6 +4,7 @@ import { CATS, CAT_ORDER, annotate, summarize, toTSV } from '../lib/dwgparse.js'
 import { digest } from '../lib/dwgkb.js';
 import { checkDimensions } from '../lib/dimchain.js';
 import { segmentViews, describeLayout } from '../lib/layout.js';
+import { lookup } from '../lib/dwgkb.js';
 import { findTerms, glossaryTranslate } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
 import { LEVELS } from '../data/knowledge.js';
@@ -900,6 +901,107 @@ export default function Drawing({ toast }) {
                   {report.stats.warn > 0 && <span className="tag warn">待核 {report.stats.warn}</span>}
                 </div>
               </div>
+
+              {(() => {
+                const all = items || [];
+                if (!all.length) return null;
+                const conf = all.map(i => i.conf || 0);
+                const hi = all.filter(i => (i.conf || 0) >= 85).length;
+                const mid = all.filter(i => (i.conf || 0) >= 60 && (i.conf || 0) < 85).length;
+                const lo = all.filter(i => (i.conf || 0) < 60).length;
+                const known = all.filter(i => lookup(i.text).length > 0).length;
+                const unknown = all.filter(i => lookup(i.text).length === 0).map(i => i.text);
+                const few = all.length < 60;
+                return (
+                  <div className="card">
+                    <div className="section-title" style={{ margin: '0 0 4px' }}>识别质量</div>
+                    <div className="row wrap" style={{ marginBottom: 8 }}>
+                      <span className="tag">文字 {all.length}</span>
+                      <span className={'tag ' + (hi < 10 ? 'bad' : 'ok')}>高置信 {hi}</span>
+                      <span className="tag">中 {mid}</span>
+                      <span className={'tag ' + (lo > all.length * 0.5 ? 'warn' : '')}>低 {lo}</span>
+                      <span className={'tag ' + (known < 5 ? 'bad' : 'ok')}>可解释 {known}</span>
+                    </div>
+                    {few && (
+                      <div className="small" style={{ color: '#B25E09', lineHeight: 1.7, marginBottom: 8 }}>
+                        只认到 {all.length} 条，偏少。两种原因：图太大（A1/A0 整张拍，字只有几像素）或太糊。
+                        先试着只拍一块（标题栏、某一段）再识别，数量会明显上来。
+                      </div>
+                    )}
+                    {unknown.length > 0 && (
+                      <div>
+                        <div className="small" style={{ color: '#4a5058', marginBottom: 4 }}>
+                          这 {unknown.length} 条没进资料库（前 15 条）：
+                        </div>
+                        <div className="small" style={{ color: '#9aa0a8', lineHeight: 1.7 }}>
+                          {unknown.slice(0, 15).join('　')}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {(() => {
+                const lay = segmentViews(items || []);
+                if (!lay.views || !lay.views.length) return null;
+                return (
+                  <div className="card">
+                    <div className="section-title" style={{ margin: '0 0 4px' }}>这张图的版面</div>
+                    <div className="small" style={{ color: '#8a8f98', marginBottom: 10 }}>{describeLayout(lay)}</div>
+                    {lay.views.map((v, i) => (
+                      <div key={i} style={{ marginBottom: 12, paddingLeft: 10, borderLeft: '3px solid #0B6BCB' }}>
+                        <div style={{ fontWeight: 600, fontSize: 14 }}>
+                          {i + 1}. {({ title: '标题栏', bom: '材料表', main: '主视图', view: '视图', section: '剖面/详图', detail: '详图', dims: '尺寸标注区', other: '其它' })[v.type] || v.type}
+                          <span className="small" style={{ color: '#9aa0a8', marginLeft: 8 }}>{v.count} 条文字</span>
+                        </div>
+                        <div className="small" style={{ lineHeight: 1.7 }}>{v.hint}</div>
+                        <div className="small" style={{ color: '#9aa0a8' }}>
+                          内容：{v.texts.slice(0, 8).join('　')}{v.texts.length > 8 ? ' …' : ''}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+
+              {(() => {
+                // 尺寸链必须按视图分开算：不同视图的尺寸混在一起必然误报
+                const lay0 = segmentViews(items || []);
+                const groups = (lay0.views && lay0.views.length)
+                  ? lay0.views.map(v => (items || []).filter(it => it.box && it.box.x0 >= v.bbox.x0 - 2 && it.box.x1 <= v.bbox.x1 + 2 && it.box.y0 >= v.bbox.y0 - 2 && it.box.y1 <= v.bbox.y1 + 2))
+                  : [items || []];
+                const results = groups.map(g => ({ g, r: checkDimensions(g) }))
+                  .filter(x => x.r.chains.length > 0);
+                const flat = results.flatMap(x => x.r.chains.map(c => ({ ...c, size: x.g.length })))
+                  .sort((a, b) => b.total - a.total).slice(0, 6);
+                if (!flat.length) return null;
+                return (
+                  <div className="card">
+                    <div className="section-title" style={{ margin: '0 0 4px' }}>尺寸链校验</div>
+                    <div className="small" style={{ color: '#8a8f98', marginBottom: 10 }}>
+                      按视图分块、再按行/列分组，检查各段之和是否等于总尺寸。
+                    </div>
+                    {flat.map((c, i) => (
+                      <div key={i} style={{ marginBottom: 10, paddingLeft: 10, borderLeft: '3px solid ' + (c.closed ? '#12805C' : '#D92D20') }}>
+                        <div style={{ fontWeight: 600, fontSize: 14 }}>
+                          {c.axis === 'h' ? '水平' : '垂直'}链 · {c.closed ? '闭合' : '不一致'}
+                        </div>
+                        <div className="small" style={{ lineHeight: 1.7 }}>
+                          {c.parts.length > 10 ? c.parts.slice(0, 10).join(' + ') + ' …' : c.parts.join(' + ')}
+                          {' = '}{c.sum}{'　总尺寸 '}{c.total}
+                        </div>
+                        {!c.closed && (
+                          <div className="small" style={{ color: '#D92D20' }}>
+                            差 {c.diff > 0 ? '+' : ''}{c.diff}
+                            {c.missing ? `，图上正好有 ${c.missing}，可能漏读一段` : '，数字读错或缺标注，需复核'}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
 
               {(() => {
                 const lay = segmentViews(items || []);
