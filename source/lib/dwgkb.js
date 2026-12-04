@@ -6,10 +6,43 @@ const byLen = KB_ALL.map(e => ({ e, n: (e.re.source || '').length }));
 
 // 带兜底的查询：词表没命中就用词形判断，永远能给出一个说法
 export function explainWithFallback(text) {
-  const hits = lookup(text);
+  const t = String(text || '').trim();
+  let hits = lookup(t);
   if (hits.length) return { hits, form: null, covered: 'kb' };
-  const form = guessForm(text);
+
+  // 词骨架：把数字、单位、标点剥掉，只留文字骨架再去查
+  // 例：PREHEAT 100C → PREHEAT；WELD NO. 12 → WELD NO；CURRENT 90-120A → CURRENT A
+  const bones = skeleton(t);
+  for (const b of bones) {
+    const h = lookup(b);
+    if (h.length) return { hits: h, form: null, covered: 'bone', bone: b };
+  }
+
+  const form = guessForm(t);
   return { hits: [], form, covered: form ? 'form' : 'none' };
+}
+
+// 生成「词骨架」候选：去掉数值、单位、编号后剩下的词
+function skeleton(t) {
+  const out = [];
+  const stripped = t
+    .replace(/\d+(\.\d+)?\s*[-–—~]\s*\d+(\.\d+)?/g, ' ')   // 90-120
+    .replace(/\d+(\.\d+)?/g, ' ')                              // 100 / 99.99
+    .replace(/[%°℃]/g, ' ')
+    .replace(/[^A-Za-z\u4e00-\u9fff\s\/.-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (stripped && stripped !== t) {
+    out.push(stripped);
+    // 再退一步：只保留纯字母词（去掉 NO. / MAX 之类）
+    const words = stripped.split(/[\s\/.]+/).filter(w => w.length >= 2);
+    if (words.length > 1) out.push(words.join(' '));
+    for (const w of words) if (w.length >= 3) out.push(w);
+  }
+  // 带冒号/等号的：SLOPE 1:100 → SLOPE
+  const m = t.match(/^([A-Za-z][A-Za-z\s]{2,})\s*[:=]/);
+  if (m) out.push(m[1].trim());
+  return [...new Set(out)].filter(Boolean);
 }
 
 // 覆盖率统计：词表 / 词形 / 都没覆盖
@@ -21,6 +54,7 @@ export function coverage(items) {
     if (!t) continue;
     const hits = lookup(t);
     if (hits.length) { kb++; continue; }
+    if (skeleton(t).some(b => lookup(b).length)) { kb++; continue; }
     const f = guessForm(t);
     if (f) { form++; continue; }
     none++;
