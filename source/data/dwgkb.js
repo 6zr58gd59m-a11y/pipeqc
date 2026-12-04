@@ -1,3 +1,5 @@
+import { KB_EXT_ALL } from './dwgkb-ext.js';
+
 // 图纸解读资料库（离线、可审计、可增补）
 // 每条：re 匹配 → zh 名称 → explain 什么意思 → why 为什么这么设计 → qc 质检看什么 → src 依据
 // 依据只写查证过的：GB/T 324-2008、GB/T 985.1-2008、GB/T 5185、GB/T 4458、船级社规范等
@@ -199,8 +201,17 @@ export const NUM_RULES = [
   { id: 'n-code', re: /^[A-Z]{1,4}\d{2,4}$/, zh: '构件/分区编号（字母+数字）', explain: '如 SHO2、SH24：字母段是类别，数字是序号。', why: '大批构件要编号才能预制、对位、报验。', qc: '编号与分段表/材料表逐条对，错号＝装错位置。', src: '—' }
 ];
 
+
+export const MISC = [
+  { id: 'x-letter', re: /^[A-Z]$/, zh: '单个大写字母（剖切/详图代号）', explain: '图上单独的 A/B/C/D 通常是剖切线或详图的代号，与 SECTION A-A、DETAIL A1 对应。', why: '一张图有多个剖切位置，用字母区分，避免混淆。', qc: '顺着同名剖切线找对应剖面，找不到就是引用断裂（图有错）。', src: 'GB/T 4458' },
+  { id: 'x-num1', re: /^\d$/, zh: '单个数字', explain: '常为页号、序号、视图编号或零件号尾数。', why: '—', qc: '结合位置判断，别当尺寸。', src: '—' },
+  { id: 'x-stuck', re: /^[A-Z]{2}\d{4,6}\.?\d*$/, zh: '疑似两个标注被粘在一起', explain: '形如 SH1825.3，很可能是 SH18 与 25.3 两个相邻标注被识别成一块。', why: '字距太近时 OCR 会把两个框合并。', qc: '这类要人工核对原图，别直接采用。', src: '—' },
+  { id: 'x-unit-mm', re: /^(mm|MM|毫米)$/, zh: '单位 mm', explain: '图纸默认单位是毫米。', why: '中国图纸不加单位也默认 mm。', qc: '英制图纸会另标 inch/"，注意区分。', src: 'GB/T 4458.4' }
+];
+
 export const KB_ALL = [
   ...WELD_BASIC, ...WELD_AUX, ...WELD_SUPP, ...WELD_PROCESS, ...GROOVES, ...JOINTS,
   ...STEEL, ...SECTIONS, ...PIPING, ...VALVES, ...INSTR, ...HULL, ...LNG, ...MARKS,
-  ...DIMRULES, ...QC_ABBR, ...WELD_SIZE, ...STRUCT_EXTRA, ...NUM_RULES
+  ...DIMRULES, ...QC_ABBR, ...WELD_SIZE, ...STRUCT_EXTRA, ...NUM_RULES,
+  ...KB_EXT_ALL, ...MISC
 ];

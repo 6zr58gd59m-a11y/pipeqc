@@ -4,7 +4,7 @@ import { CATS, CAT_ORDER, annotate, summarize, toTSV } from '../lib/dwgparse.js'
 import { digest } from '../lib/dwgkb.js';
 import { checkDimensions } from '../lib/dimchain.js';
 import { segmentViews, describeLayout } from '../lib/layout.js';
-import { lookup } from '../lib/dwgkb.js';
+import { lookup, coverage, explainWithFallback } from '../lib/dwgkb.js';
 import { narrate } from '../lib/narrate.js';
 import { findTerms, glossaryTranslate } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
@@ -927,7 +927,7 @@ export default function Drawing({ toast }) {
                 const hi = all.filter(i => (i.conf || 0) >= 85).length;
                 const mid = all.filter(i => (i.conf || 0) >= 60 && (i.conf || 0) < 85).length;
                 const lo = all.filter(i => (i.conf || 0) < 60).length;
-                const known = all.filter(i => lookup(i.text).length > 0).length;
+                const known = all.filter(i => explainWithFallback(i.text).hits.length > 0).length;
                 const unknown = all.filter(i => lookup(i.text).length === 0).map(i => i.text);
                 const few = all.length < 60;
                 return (
@@ -946,16 +946,29 @@ export default function Drawing({ toast }) {
                         先试着只拍一块（标题栏、某一段）再识别，数量会明显上来。
                       </div>
                     )}
-                    {unknown.length > 0 && (
-                      <div>
-                        <div className="small" style={{ color: '#4a5058', marginBottom: 4 }}>
-                          这 {unknown.length} 条没进资料库（前 15 条）：
+                    {(() => {
+                      const cov = coverage(all);
+                      return (
+                        <div style={{ marginTop: 4 }}>
+                          <div className="row wrap" style={{ marginBottom: 6 }}>
+                            <span className={'tag ' + (cov.pct < 80 ? 'warn' : 'ok')}>能解释 {cov.pct}%</span>
+                            <span className="tag">查库 {cov.kb}</span>
+                            <span className="tag">按词形 {cov.form}</span>
+                            {cov.none > 0 && <span className="tag bad">没认类 {cov.none}</span>}
+                          </div>
+                          {cov.missing.length > 0 && (
+                            <div>
+                              <div className="small" style={{ color: '#4a5058', marginBottom: 4 }}>
+                                待补清单（{cov.missing.length} 种，发我我查证后录入）：
+                              </div>
+                              <div className="small" style={{ color: '#9aa0a8', lineHeight: 1.7 }}>
+                                {cov.missing.slice(0, 12).map(m => m.t + (m.n > 1 ? '×' + m.n : '')).join('　')}
+                              </div>
+                            </div>
+                          )}
                         </div>
-                        <div className="small" style={{ color: '#9aa0a8', lineHeight: 1.7 }}>
-                          {unknown.slice(0, 15).join('　')}
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 );
               })()}

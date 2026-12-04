@@ -1,7 +1,35 @@
 // 资料库查询：把图上认出来的文字 → 命中的知识条目
 import { KB_ALL } from '../data/dwgkb.js';
+import { guessForm } from './wordform.js';
 
 const byLen = KB_ALL.map(e => ({ e, n: (e.re.source || '').length }));
+
+// 带兜底的查询：词表没命中就用词形判断，永远能给出一个说法
+export function explainWithFallback(text) {
+  const hits = lookup(text);
+  if (hits.length) return { hits, form: null, covered: 'kb' };
+  const form = guessForm(text);
+  return { hits: [], form, covered: form ? 'form' : 'none' };
+}
+
+// 覆盖率统计：词表 / 词形 / 都没覆盖
+export function coverage(items) {
+  let kb = 0, form = 0, none = 0;
+  const missing = new Map();
+  for (const it of items || []) {
+    const t = String(it.text || '').trim();
+    if (!t) continue;
+    const hits = lookup(t);
+    if (hits.length) { kb++; continue; }
+    const f = guessForm(t);
+    if (f) { form++; continue; }
+    none++;
+    missing.set(t, (missing.get(t) || 0) + 1);
+  }
+  const list = [...missing.entries()].sort((a, b) => b[1] - a[1]).map(([t, n]) => ({ t, n }));
+  const total = kb + form + none;
+  return { kb, form, none, total, pct: total ? Math.round((kb + form) / total * 100) : 0, missing: list };
+}
 
 export function lookup(text) {
   const t = String(text || '').trim();
