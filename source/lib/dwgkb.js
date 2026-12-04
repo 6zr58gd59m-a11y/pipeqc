@@ -47,7 +47,7 @@ function skeleton(t) {
 
 // 覆盖率统计：词表 / 词形 / 都没覆盖
 export function coverage(items) {
-  let kb = 0, form = 0, none = 0;
+  let kb = 0, form = 0, none = 0, bones = 0;
   const missing = new Map();
   for (const it of items || []) {
     const t = String(it.text || '').trim();
@@ -55,6 +55,7 @@ export function coverage(items) {
     const hits = lookup(t);
     if (hits.length) { kb++; continue; }
     if (skeleton(t).some(b => lookup(b).length)) { kb++; continue; }
+    bones++;
     const f = guessForm(t);
     if (f) { form++; continue; }
     none++;
@@ -62,7 +63,12 @@ export function coverage(items) {
   }
   const list = [...missing.entries()].sort((a, b) => b[1] - a[1]).map(([t, n]) => ({ t, n }));
   const total = kb + form + none;
-  return { kb, form, none, total, pct: total ? Math.round((kb + form) / total * 100) : 0, missing: list };
+  return {
+    kb, form, none, total, bones,
+    pct: total ? Math.round((kb + form) / total * 100) : 0,          // 统称覆盖（含兜底）
+    realPct: total ? Math.round(kb / total * 100) : 0,               // 真有解释的比例
+    missing: list
+  };
 }
 
 export function lookup(text) {

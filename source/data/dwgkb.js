@@ -1,6 +1,7 @@
 import { KB_EXT_ALL } from './dwgkb-ext.js';
 import { KB_EXT2 } from './dwgkb-ext2.js';
 import { KB_EXT3 } from './dwgkb-ext3.js';
+import { KB_EXT4 } from './dwgkb-ext4.js';
 
 // 图纸解读资料库（离线、可审计、可增补）
 // 每条：re 匹配 → zh 名称 → explain 什么意思 → why 为什么这么设计 → qc 质检看什么 → src 依据
@@ -215,5 +216,5 @@ export const KB_ALL = [
   ...WELD_BASIC, ...WELD_AUX, ...WELD_SUPP, ...WELD_PROCESS, ...GROOVES, ...JOINTS,
   ...STEEL, ...SECTIONS, ...PIPING, ...VALVES, ...INSTR, ...HULL, ...LNG, ...MARKS,
   ...DIMRULES, ...QC_ABBR, ...WELD_SIZE, ...STRUCT_EXTRA, ...NUM_RULES,
-  ...KB_EXT_ALL, ...KB_EXT2, ...KB_EXT3, ...MISC
+  ...KB_EXT_ALL, ...KB_EXT2, ...KB_EXT3, ...KB_EXT4, ...MISC
 ];
