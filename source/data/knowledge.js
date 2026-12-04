@@ -576,6 +576,31 @@ export const BASELINE = [
 // ── 读图指引 ──
 export const DRAWING_TYPES = [
   {
+    id: 'tank-structure',
+    match: [/液罐|液货舱|CARGO\s*TANK/i, /SIDE\s*VIEW|侧视图/i, /真空环|VACUUM\s*RING/i,
+            /支撑环|SUPPORT\s*RING/i, /防横摇|ANTI-?ROLL/i, /LNG|液化天然气/i, /罐体|筒体|封头/i],
+    label: '液罐 / 储罐结构图',
+    what: '把一个立式或卧式罐"摊平"画出来：侧视图看总长总高与分段，剖面看壁厚与环缝，详图看支撑环、防横摇装置等关键节点的做法。核心是"这个罐分几段、每段多长多厚、靠什么撑着"。',
+    steps: [
+      '先看标题栏：罐号、容积、图号、版次、共几页——确认是哪个罐的哪一版',
+      '看侧视图外形：总长、总高、封头形式（球形/椭圆形/碟形），确认罐体轮廓',
+      '数分段：图上每一道竖线是一个环缝，环缝之间就是一个环段（真空环/筒节），标号 SH 开头',
+      '读尺寸链：顶上一排是各段长度，底部是总长——两者必须闭合，不闭合说明有段漏读',
+      '看板厚：每段标注的数字（如 25.3 / 27.1 / 29）是该段壁厚，厚度随位置变化是正常的（受力不同）',
+      '找支撑结构：支撑环、防横摇装置、止浮装置在哪一段，怎么与罐体连接',
+      '翻剖面与详图：环缝是何种坡口、全熔透还是部分熔透、支撑环节点怎么焊',
+      '查附件：人孔、接管、积液井、测量口的位置与数量'
+    ],
+    qc: [
+      '环段编号（SH 开头）与排版图逐条对，装错段＝合拢错边，返工代价最大',
+      '每段壁厚必须实测，厚度负偏差是压力容器红线',
+      '环缝坡口型式与熔透要求（全熔透需清根+UT）逐一核对，PJP 与 F.P. 不能混',
+      '支撑环与罐体贴合间隙、同轴度是关键尺寸，直接影响受力',
+      '总长尺寸链闭合后再开工，不闭合说明图或读图有问题，必须先澄清',
+      '分段重量用于吊装核算，实际重量偏差大要通知技术'
+    ]
+  },
+  {
     id: 'block-division',
     match: [/分段划分/i, /制作流程/i, /总段/i, /筒节/i, /BLOCK\s*[ABC]/i],
     label: '分段划分 / 制作流程图',
@@ -724,8 +749,18 @@ export const DRAWING_TYPES = [
 
 export function matchDrawingType(items) {
   const all = (items || []).map(i => i.text).join('\n');
+  // 打分：命中关键词越多越可信，避免「图里有 DETAIL 就判成零件图」
+  let best = null, bestScore = 0;
   for (const t of DRAWING_TYPES) {
-    if (t.match && t.match.length && t.match.some(re => re.test(all))) return t;
+    if (!t.match || !t.match.length) continue;
+    let score = 0;
+    for (const re of t.match) if (re.test(all)) score++;
+    // 图类专属词加权：液罐/罐体这类强特征给双倍
+    if (/tank-structure|wps/.test(t.id)) score *= 1.5;
+    if (score > bestScore) { bestScore = score; best = t; }
   }
-  return DRAWING_TYPES[DRAWING_TYPES.length - 1];
+  if (best && bestScore >= 2) return best;
+  // 只有一个词命中时，退回零件图（最通用）
+  const fallback = DRAWING_TYPES.find(t => t.id === 'part-detail');
+  return fallback || DRAWING_TYPES[DRAWING_TYPES.length - 1];
 }

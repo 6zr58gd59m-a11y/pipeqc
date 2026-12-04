@@ -5,6 +5,7 @@ import { digest } from '../lib/dwgkb.js';
 import { checkDimensions } from '../lib/dimchain.js';
 import { segmentViews, describeLayout } from '../lib/layout.js';
 import { lookup } from '../lib/dwgkb.js';
+import { narrate } from '../lib/narrate.js';
 import { findTerms, glossaryTranslate } from '../data/glossary.js';
 import { analyze, buildReportText } from '../lib/report.js';
 import { LEVELS } from '../data/knowledge.js';
@@ -890,6 +891,23 @@ export default function Drawing({ toast }) {
                   </div>
                 </div>
               )}
+
+              {(() => {
+                const nar = narrate(items || [], report.guide);
+                if (!nar || !nar.text) return null;
+                return (
+                  <div className="card" style={{ background: '#F3F7FC', border: '1px solid #D6E2F0' }}>
+                    <div className="section-title" style={{ margin: '0 0 8px' }}>这张图说的是什么</div>
+                    <div style={{ fontSize: 15, lineHeight: 1.85, whiteSpace: 'pre-wrap' }}>
+                      {nar.text.split('\n').map((line, i) => (
+                        <div key={i} style={{ marginBottom: 6 }}>
+                          {line.split('**').map((seg, j) => (j % 2 ? <strong key={j}>{seg}</strong> : <span key={j}>{seg}</span>))}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="card">
                 <div className="section-title" style={{ margin: '0 0 8px' }}>图纸信息</div>
